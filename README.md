@@ -40,7 +40,7 @@ bash scripts/package-mac.sh universal-apple-darwin
 - `macos/火车记.app`：拖到「应用程序」即可双击运行。
 - `dmg/火车记_<版本>_<架构>.dmg`：用于分发的安装镜像。通用包的架构名是 `universal`。
 
-脚本先调用 `tauri build --bundles app` 生成 `.app`，再用 `hdiutil` 直接做 DMG；没有走 Tauri 自带的 `bundle_dmg.sh`，因为它靠 AppleScript 控制 Finder 排版，在部分 macOS 版本上会间歇性失败。
+脚本先调用 `tauri build --bundles app` 生成 `.app`（由 `tauri.macos.conf.json` 配置 ad-hoc 签名），严格校验整个应用包的所有架构，通过后再用 `hdiutil` 直接做 DMG；没有走 Tauri 自带的 `bundle_dmg.sh`，因为它靠 AppleScript 控制 Finder 排版，在部分 macOS 版本上会间歇性失败。
 
 Windows（在 Windows 上执行，需要 Visual Studio 生成工具）：
 

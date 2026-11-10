@@ -41,6 +41,9 @@ DMG_PATH="$DMG_DIR/${APP_NAME}_${VERSION}_${ARCH_LABEL}.dmg"
 
 [ -d "$APP_PATH" ] || { echo "未找到 $APP_PATH"; exit 1; }
 
+# Tauri 已通过 tauri.macos.conf.json 签名；打包前严格校验整个应用包的所有架构。
+codesign --verify --deep --strict --all-architectures --verbose=2 "$APP_PATH"
+
 STAGING="$(mktemp -d)"
 trap 'rm -rf "$STAGING"' EXIT
 cp -R "$APP_PATH" "$STAGING/"
