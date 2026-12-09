@@ -36,7 +36,7 @@ npm test            # 运行测试
 | macOS 通用版 | `bash scripts/package-mac.sh universal-apple-darwin` |
 | Windows x64 | `npm run package:win` |
 
-产物位于 `src-tauri/target/` 下的 `release/bundle/`（指定目标时位于 `<目标>/release/bundle/`）。macOS 打包前严格校验所有架构的应用签名。推送 `v*` 标签会自动构建并发布安装包。
+产物位于 `src-tauri/target/` 下的 `release/bundle/`（指定目标时位于 `<目标>/release/bundle/`）。macOS 打包前严格校验所有架构的应用签名。推送形如 `1.2.0` 的版本号标签（不带 `v` 前缀，需与 `tauri.conf.json` 的版本一致）会自动构建并发布安装包。
 
 ## 数据与文档
 
