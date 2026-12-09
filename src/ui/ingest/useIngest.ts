@@ -1,11 +1,21 @@
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { isTauri, listImages, ocrImages, sync12306Orders } from "../../data/repository";
+import {
+  downloadOcrModels,
+  importOcrModels,
+  isTauri,
+  listImages,
+  ocrImages,
+  ocrModelStatus,
+  openOcrModelDir,
+  sync12306Orders,
+} from "../../data/repository";
 import { findDuplicate, tripFingerprint } from "../../domain/fingerprint";
 import { annotateDuplicateDraft, tripNeedsFill } from "../../domain/tripFill";
 import type {
   OcrItem,
+  OcrModelStatus,
   Station,
   Trip,
   TripDraft,
@@ -19,6 +29,16 @@ const IMAGE_EXT = /\.(png|jpe?g|webp|heic|heif|tiff?|bmp)$/i;
 const MAX_BATCH = 200;
 const DESKTOP_ONLY = "识别图片请用桌面应用启动：npm run tauri dev";
 const PASSENGER_KEY = "rail-folio.passengerName";
+const MODEL_MISSING_HINT = "识别图片需要先安装 OCR 模型：请在下方「OCR 模型」里下载，或导入已下载的模型文件";
+
+function formatMb(bytes: number): string {
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+function describeModels(status: OcrModelStatus): string {
+  const missing = status.files.filter((file) => !file.present).map((file) => file.label);
+  return status.ready ? "OCR 模型已就绪，可以识别图片了" : `还缺少：${missing.join("、")}`;
+}
 
 function loadPassengerName(): string {
   try {
@@ -64,6 +84,26 @@ export function useIngest(options: IngestOptions) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [passengerName, setPassengerNameState] = useState(loadPassengerName);
+  const modelBusyRef = useRef(false);
+  const [modelBusy, setModelBusy] = useState(false);
+  const [ocrModels, setOcrModels] = useState<OcrModelStatus | null>(null);
+  const [modelMessage, setModelMessage] = useState<string | null>(null);
+
+  const refreshOcrModels = useCallback(async (): Promise<OcrModelStatus | null> => {
+    if (!isTauri()) return null;
+    try {
+      const status = await ocrModelStatus();
+      setOcrModels(status);
+      return status;
+    } catch (err) {
+      setModelMessage(err instanceof Error ? err.message : String(err));
+      return null;
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshOcrModels();
+  }, [refreshOcrModels]);
 
   const setPassengerName = useCallback((value: string) => {
     setPassengerNameState(value);
@@ -106,11 +146,16 @@ export function useIngest(options: IngestOptions) {
         setMessage(DESKTOP_ONLY);
         return;
       }
-      if (busyRef.current || committingRef.current) return;
+      if (busyRef.current || committingRef.current || modelBusyRef.current) return;
       busyRef.current = true;
       setBusy(true);
-      setMessage("正在扫描文件…");
       try {
+        const models = await refreshOcrModels();
+        if (!models?.ready) {
+          setMessage(models ? MODEL_MISSING_HINT : "无法读取 OCR 模型状态");
+          return;
+        }
+        setMessage("正在扫描文件…");
         const expanded: string[] = [];
         for (const path of input) {
           if (IMAGE_EXT.test(path)) {
@@ -150,8 +195,68 @@ export function useIngest(options: IngestOptions) {
         setBusy(false);
       }
     },
-    [toDraft],
+    [toDraft, refreshOcrModels],
   );
+
+  const runModelTask = useCallback(
+    async (task: () => Promise<OcrModelStatus | null>) => {
+      if (modelBusyRef.current || busyRef.current || committingRef.current) return;
+      modelBusyRef.current = true;
+      setModelBusy(true);
+      try {
+        const status = await task();
+        if (status) {
+          setOcrModels(status);
+          setModelMessage(describeModels(status));
+        }
+      } catch (err) {
+        setModelMessage(err instanceof Error ? err.message : String(err));
+      } finally {
+        modelBusyRef.current = false;
+        setModelBusy(false);
+      }
+    },
+    [],
+  );
+
+  const downloadModels = useCallback(async () => {
+    if (!isTauri()) {
+      setModelMessage(DESKTOP_ONLY);
+      return;
+    }
+    setModelMessage("正在连接下载源…");
+    await runModelTask(() =>
+      downloadOcrModels((p) => {
+        const percent = p.total > 0 ? Math.floor((p.downloaded / p.total) * 100) : 0;
+        setModelMessage(
+          `正在下载${p.label}（${p.fileIndex}/${p.fileCount}）${percent}%　${formatMb(p.downloaded)} / ${formatMb(p.total)}`,
+        );
+      }),
+    );
+  }, [runModelTask]);
+
+  const importModels = useCallback(async () => {
+    if (!isTauri()) {
+      setModelMessage(DESKTOP_ONLY);
+      return;
+    }
+    const selected = await open({
+      multiple: true,
+      title: "选择 OCR 模型文件（可一次多选 det / cls / rec 三个 .onnx）",
+      filters: [{ name: "ONNX 模型", extensions: ["onnx"] }],
+    });
+    if (!selected) return;
+    setModelMessage("正在校验并导入…");
+    await runModelTask(() => importOcrModels(Array.isArray(selected) ? selected : [selected]));
+  }, [runModelTask]);
+
+  const openModelDir = useCallback(async () => {
+    try {
+      await openOcrModelDir();
+    } catch (err) {
+      setModelMessage(err instanceof Error ? err.message : String(err));
+    }
+  }, []);
 
   const pickImages = useCallback(async () => {
     setMessage(null);
@@ -385,8 +490,14 @@ export function useIngest(options: IngestOptions) {
     source,
     setSource,
     drafts,
-    busy: busy || committing,
+    busy: busy || committing || modelBusy,
     message,
+    ocrModels,
+    modelBusy,
+    modelMessage,
+    downloadModels,
+    importModels,
+    openModelDir,
     recognizePaths,
     pickImages,
     pickFolder,

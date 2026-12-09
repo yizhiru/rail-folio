@@ -1,6 +1,6 @@
 [package]
 name = "rail-folio"
-version = "1.1.0"
+version = "1.2.0"
 description = "火车记：本机个人铁路行程记录"
 authors = ["you"]
 edition = "2021"
@@ -25,26 +25,15 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 url = "2"
 
-# Vision OCR 只在 macOS 上链接。放在普通 dependencies 里时，Windows 构建会去编译这些 crate。
-[target.'cfg(target_os = "macos")'.dependencies]
-objc2 = "0.6"
-objc2-foundation = { version = "0.3", features = [
-  "NSArray",
-  "NSData",
-  "NSDictionary",
-  "NSError",
-  "NSString",
-  "NSURL",
-] }
-objc2-vision = { version = "0.3", features = [
-  "VNRecognizeTextRequest",
-  "VNRequestHandler",
-  "VNObservation",
-  "VNRequest",
-  "VNTypes",
-  "block2",
-] }
-
+# 本机 OCR：PaddleOCR 的 ONNX 模型，经 ONNX Runtime 推理。模型不随应用分发，由用户在应用内下载。
+paddle-ocr-rs = "0.6"
+# paddle-ocr-rs 按 ort 2.0.0-rc.10 的接口编写。rc.15 的预编译库表里 macOS 只有 CoreML 版本、
+# Windows 只有 DirectML/WebGPU 等版本，也没有 Intel Mac，所以固定在 rc.10；升级前需连同 paddle-ocr-rs 一起验证。
+ort = { version = "=2.0.0-rc.10", default-features = false }
+image = "0.25"
+sha2 = "0.10"
+# 下载模型用系统 TLS（macOS Secure Transport / Windows SChannel），不额外引入 C 构建依赖。
+ureq = { version = "3", default-features = false, features = ["native-tls"] }
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]

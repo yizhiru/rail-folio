@@ -101,3 +101,28 @@ export type OcrItem = {
   text: string;
   error?: string | null;
 };
+
+export type OcrModelFile = {
+  role: "det" | "cls" | "rec";
+  label: string;
+  file: string;
+  /** 手动下载地址。 */
+  url: string;
+  present: boolean;
+  size: number;
+};
+
+export type OcrModelStatus = {
+  ready: boolean;
+  /** 模型存放目录（应用数据目录下）。 */
+  dir: string;
+  files: OcrModelFile[];
+};
+
+export type OcrDownloadProgress = {
+  fileIndex: number;
+  fileCount: number;
+  label: string;
+  downloaded: number;
+  total: number;
+};

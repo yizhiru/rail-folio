@@ -1,19 +1,9 @@
-use serde::Serialize;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
-use tauri::ipc::Channel;
 use tauri::Manager;
-
-#[derive(Serialize, Clone)]
-pub struct OcrItem {
-    pub path: String,
-    pub text: String,
-    pub error: Option<String>,
-}
 
 const ARCHIVE_FILE: &str = "trips.json";
 const MAX_IMAGES: usize = 200;
@@ -161,109 +151,6 @@ fn is_image(path: &Path) -> bool {
         .and_then(|ext| ext.to_str())
         .map(|ext| IMAGE_EXTS.contains(&ext.to_ascii_lowercase().as_str()))
         .unwrap_or(false)
-}
-
-/// 在后台线程池里并行识别，每张完成立即通过 channel 推给前端，不阻塞主线程。
-#[tauri::command]
-pub async fn ocr_images(paths: Vec<String>, on_item: Channel<OcrItem>) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let workers = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(2)
-            .clamp(1, 4)
-            .min(paths.len().max(1));
-        let queue = Arc::new(Mutex::new(paths.into_iter()));
-        std::thread::scope(|scope| {
-            for _ in 0..workers {
-                let queue = Arc::clone(&queue);
-                let on_item = on_item.clone();
-                scope.spawn(move || loop {
-                    let next = queue.lock().ok().and_then(|mut iter| iter.next());
-                    let Some(path) = next else { break };
-                    let _ = on_item.send(ocr_one(path));
-                });
-            }
-        });
-    })
-    .await
-    .map_err(|e| e.to_string())
-}
-
-fn ocr_one(path: String) -> OcrItem {
-    match recognize_text(&path) {
-        Ok(text) => OcrItem {
-            path,
-            text,
-            error: None,
-        },
-        Err(error) => OcrItem {
-            path,
-            text: String::new(),
-            error: Some(error),
-        },
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn recognize_text(path: &str) -> Result<String, String> {
-    macos_ocr::recognize(path)
-}
-
-#[cfg(not(target_os = "macos"))]
-fn recognize_text(_path: &str) -> Result<String, String> {
-    Err("本机 OCR 目前仅支持 macOS".into())
-}
-
-#[cfg(target_os = "macos")]
-mod macos_ocr {
-    use objc2::rc::Retained;
-    use objc2::runtime::AnyObject;
-    use objc2::AnyThread;
-    use objc2_foundation::{NSArray, NSData, NSDictionary, NSString};
-    use objc2_vision::{
-        VNImageOption, VNImageRequestHandler, VNRecognizeTextRequest, VNRequest,
-        VNRequestTextRecognitionLevel,
-    };
-
-    pub fn recognize(path: &str) -> Result<String, String> {
-        let bytes = std::fs::read(path).map_err(|err| err.to_string())?;
-        let data = NSData::from_vec(bytes);
-        let request = VNRecognizeTextRequest::new();
-        request.setRecognitionLevel(VNRequestTextRecognitionLevel::Accurate);
-        request.setUsesLanguageCorrection(true);
-        request.setAutomaticallyDetectsLanguage(true);
-        let languages = NSArray::from_retained_slice(&[
-            NSString::from_str("zh-Hans"),
-            NSString::from_str("zh-Hant"),
-            NSString::from_str("en-US"),
-        ]);
-        request.setRecognitionLanguages(&languages);
-
-        let options: Retained<NSDictionary<VNImageOption, AnyObject>> = NSDictionary::new();
-        let handler = VNImageRequestHandler::initWithData_options(
-            VNImageRequestHandler::alloc(),
-            &data,
-            &options,
-        );
-
-        let requests = NSArray::<VNRequest>::from_slice(&[request.as_ref()]);
-        handler
-            .performRequests_error(&requests)
-            .map_err(|err| err.to_string())?;
-
-        let Some(results) = request.results() else {
-            return Ok(String::new());
-        };
-
-        let mut lines: Vec<String> = Vec::new();
-        for observation in results {
-            let candidates = observation.topCandidates(1);
-            if let Some(candidate) = candidates.firstObject() {
-                lines.push(candidate.string().to_string());
-            }
-        }
-        Ok(lines.join("\n"))
-    }
 }
 
 #[cfg(test)]

@@ -1,7 +1,7 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { ArchiveParseError, emptyArchive, parseArchiveText } from "./archiveSchema";
 import { ARCHIVE_VERSION } from "../domain/types";
-import type { Archive, OcrItem } from "../domain/types";
+import type { Archive, OcrDownloadProgress, OcrItem, OcrModelStatus } from "../domain/types";
 
 const STORAGE_KEY = "rail-folio-archive";
 
@@ -79,6 +79,28 @@ export async function ocrImages(
   const channel = new Channel<OcrItem>();
   channel.onmessage = onItem;
   await invoke("ocr_images", { paths, onItem: channel });
+}
+
+export async function ocrModelStatus(): Promise<OcrModelStatus> {
+  return invoke<OcrModelStatus>("ocr_model_status");
+}
+
+/** 下载缺失的 OCR 模型（用户主动触发）；进度通过回调推送。 */
+export async function downloadOcrModels(
+  onProgress: (progress: OcrDownloadProgress) => void,
+): Promise<OcrModelStatus> {
+  const channel = new Channel<OcrDownloadProgress>();
+  channel.onmessage = onProgress;
+  return invoke<OcrModelStatus>("ocr_download_models", { onProgress: channel });
+}
+
+/** 导入用户自己下载好的 .onnx 模型文件（或包含它们的文件夹）。 */
+export async function importOcrModels(paths: string[]): Promise<OcrModelStatus> {
+  return invoke<OcrModelStatus>("ocr_import_models", { paths });
+}
+
+export async function openOcrModelDir(): Promise<void> {
+  await invoke("ocr_open_model_dir");
 }
 
 export async function listImages(dir: string): Promise<string[]> {

@@ -1,4 +1,5 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { useState } from "react";
 import { isTauri } from "../../data/repository";
 import { parseTicketPrice } from "../../domain/price";
@@ -17,6 +18,12 @@ export function IngestPage({ ingest }: Props) {
     drafts,
     busy,
     message,
+    ocrModels,
+    modelBusy,
+    modelMessage,
+    downloadModels,
+    importModels,
+    openModelDir,
     pickImages,
     pickFolder,
     passengerName,
@@ -73,6 +80,47 @@ export function IngestPage({ ingest }: Props) {
           </div>
         </article>
       </div>
+      {isTauri() && ocrModels ? (
+        <article className="card stack">
+          <div className="label">OCR 模型</div>
+          <p className="muted">
+            {ocrModels.ready
+              ? "已安装。图片识别完全在本机离线完成。"
+              : "识别图片前需要先安装 OCR 模型（约 22 MB，只需一次）。模型不随安装包分发，可以在这里下载，也可以自己下载后导入。"}
+          </p>
+          <ul className="muted">
+            {ocrModels.files.map((file) => (
+              <li key={file.role}>
+                {file.label}：{file.file}　{file.present ? "已安装" : "未安装"}
+                {file.present ? null : (
+                  <>
+                    {"　"}
+                    <button
+                      type="button"
+                      className="btn secondary"
+                      onClick={() => void openUrl(file.url)}
+                    >
+                      手动下载
+                    </button>
+                  </>
+                )}
+              </li>
+            ))}
+          </ul>
+          <div className="toolbar">
+            <button className="btn" type="button" onClick={() => void downloadModels()} disabled={busy}>
+              {modelBusy ? "处理中…" : ocrModels.ready ? "重新下载" : "下载模型"}
+            </button>
+            <button className="btn secondary" type="button" onClick={() => void importModels()} disabled={busy}>
+              导入模型文件
+            </button>
+            <button className="btn secondary" type="button" onClick={() => void openModelDir()}>
+              打开模型目录
+            </button>
+          </div>
+          {modelMessage ? <p className="muted">{modelMessage}</p> : null}
+        </article>
+      ) : null}
       {message ? <p className="notice">{message}</p> : null}
 
       {drafts.length === 0 ? (

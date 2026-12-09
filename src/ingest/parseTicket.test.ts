@@ -26,6 +26,26 @@ describe("parseTicketText", () => {
     expect(draft.rawText).toContain("[证件号]");
   });
 
+  it("parses PaddleOCR output, which drops spaces between words and uses a full-width yen sign", () => {
+    // 与 src-tauri/src/ocr.rs 的 blocks_to_text 在真实模型上的输出形态一致
+    const text = [
+      "上海虹桥站 G1234 北京南站",
+      "shanghaihongqiao Beijngnan",
+      "2025年03月15日08:00开",
+      "￥553.0元二等座",
+      "310102199***1234张三",
+    ].join("\n");
+    const draft = parseTicketText(text, bundledStations, "ocr");
+    expect(draft.parsed.trainNo).toBe("G1234");
+    expect(draft.parsed.date).toBe("2025-03-15");
+    expect(draft.parsed.fromName).toBe("上海虹桥");
+    expect(draft.parsed.toName).toBe("北京南");
+    expect(draft.parsed.departureTime).toBe("08:00");
+    expect(draft.parsed.seatClass).toBe("二等座");
+    expect(draft.parsed.ticketPrice).toBe(553);
+    expect(draft.needsReview).toBe(false);
+  });
+
   it("parses a 12306 screenshot style line", () => {
     const text = "G80 广州南-武汉 2024-08-18 15:00 商务座";
     const draft = parseTicketText(text, bundledStations, "12306-screenshot");

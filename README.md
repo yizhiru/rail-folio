@@ -1,6 +1,6 @@
 # 火车记 · Rail Folio
 
-个人乘车档案桌面应用，行程保存在本机。支持地图与年度统计、JSON/CSV 导入导出、12306 订单同步，以及 macOS 本机截图 OCR。
+个人乘车档案桌面应用，行程保存在本机。支持地图与年度统计、JSON/CSV 导入导出、12306 订单同步，以及本机截图 OCR（macOS 与 Windows 通用，离线运行）。
 
 ## 下载
 
@@ -15,6 +15,14 @@ npm install
 npm run tauri dev   # 启动桌面应用
 npm test            # 运行测试
 ```
+
+### OCR 模型
+
+车票图片识别用 PaddleOCR（PP-OCRv5 mobile）的 ONNX 模型，经 ONNX Runtime 在本机推理，macOS 与 Windows 行为一致。模型约 22 MB，**不随安装包分发**：首次使用时在「导入」页的「OCR 模型」里点「下载模型」（依次尝试 ModelScope、hf-mirror.com、huggingface.co，下载后校验 SHA-256，哪个源通就用哪个），或自己下载三个 `.onnx` 文件后点「导入模型文件」。模型存放在应用数据目录的 `ocr-models/` 下（可在界面里「打开模型目录」）。HEIC 图片仅 macOS 支持；Windows 请先转成 JPG / PNG。
+
+### 构建环境
+
+首次编译需要 C++ 工具链（`paddle-ocr-rs` 依赖的 `clipper-sys`）：macOS 需要 Xcode Command Line Tools，Windows 需要 MSVC。编译时 `ort-sys` 会从 `cdn.pyke.io` 下载 ONNX Runtime 静态库；网络不通时，可以先手动下载并解压到 `ort-sys` 的缓存目录（macOS 为 `~/Library/Caches/ort.pyke.io/dfbin/<目标>/<SHA-256>/`，具体 URL 和哈希见 `ort-sys` 源码里的 `dist.txt`）。
 
 `npm run dev` 可预览网页界面，数据存于浏览器，不支持 OCR 和 12306 同步。订单同步需在桌面应用中自行登录，应用不保存账号密码。
 

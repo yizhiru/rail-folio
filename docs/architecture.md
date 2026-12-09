@@ -27,9 +27,11 @@
 | tauri-plugin-dialog | 2 | 选文件 / 选文件夹 |
 | tauri-plugin-opener | 2 | 用系统程序打开路径或链接 |
 | serde / serde_json | 1 | Rust 侧 JSON |
-| objc2 + objc2-vision | 0.6 / 0.3 | macOS Vision 框架做本机 OCR |
+| paddle-ocr-rs + ort | 0.6 / 2.0.0-rc.10 | PaddleOCR 的 ONNX 模型经 ONNX Runtime 做本机 OCR，两个平台共用 |
+| ureq | 3 | 用户主动触发的模型下载（系统 TLS） |
+| image / sha2 | 0.25 / 0.10 | 图片解码（含 EXIF 方向）、模型文件校验 |
 
-应用标识 `com.railfolio.app`，产品名「火车记」。macOS 打 `.app` 和 DMG（`scripts/package-mac.sh`），Windows 打 NSIS 安装包。OCR 依赖只在 macOS 上编译。
+应用标识 `com.railfolio.app`，产品名「火车记」。macOS 打 `.app` 和 DMG（`scripts/package-mac.sh`），Windows 打 NSIS 安装包。OCR 引擎在两个平台上相同，模型不进安装包，见下文「OCR」一节。
 
 ### 运行时数据与外部站点
 
@@ -53,7 +55,7 @@
 │  │ TypeScript  │                            │ 档案 / OCR / 12306
 │  └─────────────┘                            └──────────┬──────────┘
 │        │                                                │
-│        │ 行程 JSON                                      │ Vision OCR
+│        │ 行程 JSON                                      │ ONNX OCR
 │        ▼                                                │ 内嵌 WebView
 │  ~/Library/Application Support/                         │
 │    com.railfolio.app/trips.json                         ▼
@@ -78,7 +80,8 @@ rail-folio/
     ui/                   页面与钩子
     assets/               车站表、底图
   src-tauri/              桌面壳
-    src/commands.rs       档案、OCR、读目录
+    src/commands.rs       档案、读目录
+    src/ocr.rs            OCR 引擎、模型下载与导入
     src/sync12306/        12306 登录窗口与拉单
   docs/                   架构说明、产品规则
 ```
@@ -129,18 +132,30 @@ Station { id /* 电报码 */, name, city, province?, lng?, lat? }
 | 命令 | 作用 |
 |---|---|
 | `load_archive` / `save_archive` / `backup_archive` | 档案文件 |
-| `ocr_images` | 并行 OCR，每张完成通过 Channel 推前端 |
+| `ocr_images` | 并行 OCR，每张完成通过 Channel 推前端；模型未安装时返回错误 |
+| `ocr_model_status` / `ocr_download_models` / `ocr_import_models` / `ocr_open_model_dir` | OCR 模型的状态、下载（Channel 推进度）、手动导入、打开目录 |
 | `list_images` | 目录下图片（深度 ≤ 2，最多 200 张） |
 | `read_text_file` / `write_text_file` | 读写用户选定的文本文件；侧栏「导出」走 `write_text_file` |
 | `sync_12306_orders` | 打开或复用 12306 窗口，登录后同源拉单 |
 
-OCR 仅 macOS：Vision `VNRecognizeTextRequest`，语言 `zh-Hans` / `zh-Hant` / `en-US`。
+### OCR
+
+`src-tauri/src/ocr.rs`，macOS 与 Windows 同一实现，不再依赖系统 OCR（原先的 Vision 已移除）。
+
+- **模型**：PP-OCRv5 mobile 的文字检测、识别，加方向分类，共 3 个 `.onnx`（约 22 MB），不放进安装包。存放在 `<应用数据目录>/ocr-models/`，文件名固定。
+- **获取方式**：用户在导入页点「下载模型」（`ureq` 依次尝试 ModelScope、hf-mirror.com、huggingface.co，各源提供的是同一份文件（SHA-256 一致），先写 `.part`，校验通过才改名生效；某个源失败或整体超过 5 分钟就换下一个）；或自行下载后「导入模型文件」。导入按文件名里的 `det` / `cls` / `rec` 归类，试加载成功后才覆盖现有模型。模型从内存加载，不受路径里非 ASCII 字符影响。
+- **推理**：每个识别线程独占一个 `OcrLite`（`detect` 需要 `&mut`），用完放回池里复用；模型文件变化时清空。最多 4 个并行线程，ONNX 线程数按核数均分。检测时长边缩到 1280，识别用原图裁剪；开启方向分类并带回滚。
+- **图片**：`image` 解码并按 EXIF 方向摆正，长边超过 3600 先缩小。HEIC / HEIF 仅 macOS，借系统自带的 `sips` 转成 PNG；Windows 提示先转格式。
+- **文本拼装**：`blocks_to_text` 把文本块按阅读顺序分行，同一水平带内按 x 排序、空格连接，行间换行；置信度低于 0.3 的块丢弃。PaddleOCR 输出的词间不带空格、金额符号可能是全角 `￥`，解析器（`parseTicket.ts`）已按这种形态测试。
+- **前端**：识别前先查模型状态，未安装则提示去「OCR 模型」卡片（`useIngest`）。
+
+构建时 `ort` 固定在 `=2.0.0-rc.10`：rc.15 的预编译库表里 macOS 只有 CoreML 版本、Windows 只有 DirectML 等版本，也没有 Intel Mac，而 rc.10 提供两个架构的 macOS 与 Windows 无附加特性的静态库。升级 `ort` 要连同 `paddle-ocr-rs` 一起验证。
 
 12306 同步：新建 WebView 加载 `kyfw.12306.cn` 登录页，用户在窗口内登录。确认登录后打开订单页 `train_order.html`，再注入脚本请求 `checkUser` / `login/conf`、`queryMyOrderNoComplete`、`queryMyOrder`（未出行按订票日期与乘车日期，历史按约 30 天一段往前查，接口拒绝更早的日期就停止）。账号密码不回传到应用；cookie 留在该 WebView。拉回的原始票面由 `src/ingest/from12306.ts` 收成草稿，并按用户填写的乘车人姓名（`passengerDTO.passenger_name`）过滤，同一订单里其他乘车人的票不入核对列表；姓名存在 `localStorage`。
 
 ## 测试与构建
 
-- `cargo test --offline --manifest-path src-tauri/Cargo.toml`：验证原子写入、失败清理和并发临时文件隔离。
+- `cargo test --offline --manifest-path src-tauri/Cargo.toml`：验证原子写入、失败清理和并发临时文件隔离，以及 OCR 的文本拼装与模型文件归类。设置 `RAIL_FOLIO_OCR_MODELS`（模型目录）与 `RAIL_FOLIO_OCR_IMAGE`（图片）可额外跑真实模型冒烟测试；`-- --ignored` 会联网验证模型下载与校验。
 - 保存事务与恢复测试覆盖失败重试、并发提交、版本不兼容、异常记录和迁移备份失败。
 - 页面按需加载；地图图层与图例共享聚合结果，缩放时复用聚合结果。
 - `npm test`：Vitest，覆盖指纹、城市、解析、档案迁移、12306 票面映射、统计等，不启动窗口。
