@@ -26,10 +26,12 @@ serde_json = "1"
 url = "2"
 
 # 本机 OCR：PaddleOCR 的 ONNX 模型，经 ONNX Runtime 推理。模型不随应用分发，由用户在应用内下载。
-paddle-ocr-rs = "0.6"
+# 不用默认特性：它会打开 ort 的 copy-dylibs。该特性在 Windows 上要把库拷到 target/<profile>/examples，
+# 目录不存在时 ort-sys 的 build.rs 会 panic（CI 里就是这样失败的）；而我们是静态链接，不需要拷贝。
+paddle-ocr-rs = { version = "0.6", default-features = false, features = ["download-binaries"] }
 # paddle-ocr-rs 按 ort 2.0.0-rc.10 的接口编写。rc.15 的预编译库表里 macOS 只有 CoreML 版本、
 # Windows 只有 DirectML/WebGPU 等版本，也没有 Intel Mac，所以固定在 rc.10；升级前需连同 paddle-ocr-rs 一起验证。
-ort = { version = "=2.0.0-rc.10", default-features = false }
+ort = { version = "=2.0.0-rc.10", default-features = false, features = ["std", "ndarray", "download-binaries"] }
 image = "0.25"
 sha2 = "0.10"
 # 下载模型用系统 TLS（macOS Secure Transport / Windows SChannel），不额外引入 C 构建依赖。
