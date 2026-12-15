@@ -10,6 +10,7 @@ export type SliceStats = {
   cityCount: number;
   stationCount: number;
   totalMinutes: number;
+  timedTripCount: number;
   durationLabel: string;
   totalTicketPrice: number;
   pricedTripCount: number;
@@ -48,6 +49,7 @@ export function sliceStats(trips: Trip[], stations: Station[]): SliceStats {
   const cities = new Set<string>();
   const stationIds = new Set<string>();
   let totalMinutes = 0;
+  let timedTripCount = 0;
   let totalTicketPrice = 0;
   let pricedTripCount = 0;
 
@@ -57,7 +59,10 @@ export function sliceStats(trips: Trip[], stations: Station[]): SliceStats {
     cities.add(stationCity(trip.fromStationId, stationMap));
     cities.add(stationCity(trip.toStationId, stationMap));
     const duration = tripDurationMin(trip);
-    if (duration) totalMinutes += duration.minutes;
+    if (duration) {
+      timedTripCount++;
+      totalMinutes += duration.minutes;
+    }
     if (trip.ticketPrice != null) {
       totalTicketPrice += trip.ticketPrice;
       pricedTripCount += 1;
@@ -70,6 +75,7 @@ export function sliceStats(trips: Trip[], stations: Station[]): SliceStats {
     cityCount: cities.size,
     stationCount: stationIds.size,
     totalMinutes,
+    timedTripCount,
     durationLabel: totalMinutes > 0 ? formatDuration(totalMinutes) : "—",
     totalTicketPrice: price,
     pricedTripCount,
@@ -89,7 +95,9 @@ function groupBy<K>(trips: Trip[], keyOf: (trip: Trip) => K): Map<K, Trip[]> {
 }
 
 export function listYears(trips: Trip[], stations: Station[] = []): string[] {
-  return yearlyNewPlaces(trips, stations).map((item) => item.year).reverse();
+  return yearlyNewPlaces(trips, stations)
+    .map((item) => item.year)
+    .reverse();
 }
 
 export function monthCounts(trips: Trip[]): MonthCount[] {

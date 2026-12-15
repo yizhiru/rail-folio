@@ -42,7 +42,10 @@ function tripRecency(trip: Trip): string {
   return visitStamp(trip.date, trip.departureTime);
 }
 
-function tripStations(trip: Trip, stationMap: Map<string, Station>): Pick<TripHighlightBase, "fromName" | "toName"> {
+function tripStations(
+  trip: Trip,
+  stationMap: Map<string, Station>,
+): Pick<TripHighlightBase, "fromName" | "toName"> {
   return {
     fromName: stationMap.get(trip.fromStationId)?.name ?? trip.fromStationId,
     toName: stationMap.get(trip.toStationId)?.name ?? trip.toStationId,
@@ -50,7 +53,12 @@ function tripStations(trip: Trip, stationMap: Map<string, Station>): Pick<TripHi
 }
 
 /** 指标更高者胜；相同则日期（及开车时刻）更近的在前。 */
-function pickHighlight(current: Trip | undefined, candidate: Trip, metric: number, currentMetric: number): Trip {
+function pickHighlight(
+  current: Trip | undefined,
+  candidate: Trip,
+  metric: number,
+  currentMetric: number,
+): Trip {
   if (!current || metric > currentMetric) return candidate;
   if (metric < currentMetric) return current;
   return tripRecency(candidate) > tripRecency(current) ? candidate : current;
@@ -64,6 +72,7 @@ export type OverviewStats = {
   cityCount: number;
   totalMinutes: number;
   knownMinutes: number;
+  timedTripCount: number;
   durationLabel: string;
   /** 已填写票价的行程金额合计（元）。 */
   totalTicketPrice: number;
@@ -81,7 +90,7 @@ export type OverviewStats = {
 const TOP_CITY_COUNT = 10;
 const TOP_ROUTE_COUNT = 6;
 
-function routeCounts(trips: Trip[], stations: Station[]): RouteCount[] {
+export function routeCounts(trips: Trip[], stations: Station[]): RouteCount[] {
   const stationMap = new Map(stations.map((station) => [station.id, station]));
   const routes = new Map<string, RouteCount>();
   for (const trip of trips) {
@@ -101,9 +110,7 @@ function routeCounts(trips: Trip[], stations: Station[]): RouteCount[] {
   return [...routes.values()]
     .sort(
       (a, b) =>
-        b.tripCount - a.tripCount ||
-        a.fromName.localeCompare(b.fromName) ||
-        a.toName.localeCompare(b.toName),
+        b.tripCount - a.tripCount || a.fromName.localeCompare(b.fromName) || a.toName.localeCompare(b.toName),
     )
     .slice(0, TOP_ROUTE_COUNT);
 }
@@ -113,6 +120,7 @@ export function summarizeTrips(trips: Trip[], stations: Station[]): OverviewStat
   const years = new Map<string, { count: number; spend: number; pricedCount: number }>();
   const cityCounts = new Map<string, CityAgg>();
   let knownMinutes = 0;
+  let timedTripCount = 0;
   let totalTicketPrice = 0;
   let pricedTripCount = 0;
   let maxPriceTrip: Trip | undefined;
@@ -149,6 +157,7 @@ export function summarizeTrips(trips: Trip[], stations: Station[]): OverviewStat
 
     const duration = tripDurationMin(trip);
     if (duration) {
+      timedTripCount++;
       knownMinutes += duration.minutes;
       longestTrip = pickHighlight(longestTrip, trip, duration.minutes, longestMinutes);
       if (longestTrip === trip) longestMinutes = duration.minutes;
@@ -188,11 +197,11 @@ export function summarizeTrips(trips: Trip[], stations: Station[]): OverviewStat
     cityCount: cityCounts.size,
     totalMinutes: knownMinutes,
     knownMinutes,
+    timedTripCount,
     durationLabel: formatDuration(knownMinutes),
     totalTicketPrice: Math.round(totalTicketPrice * 100) / 100,
     pricedTripCount,
-    ticketPriceLabel:
-      pricedTripCount > 0 ? formatTicketPrice(Math.round(totalTicketPrice * 100) / 100) : "—",
+    ticketPriceLabel: pricedTripCount > 0 ? formatTicketPrice(Math.round(totalTicketPrice * 100) / 100) : "—",
     maxPriceTrip: maxPriceTrip
       ? {
           date: maxPriceTrip.date,

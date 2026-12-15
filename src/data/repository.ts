@@ -1,3 +1,4 @@
+import { localMinute } from "../domain/status";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { ArchiveParseError, emptyArchive, parseArchiveText } from "./archiveSchema";
 import { ARCHIVE_VERSION } from "../domain/types";
@@ -11,38 +12,40 @@ function isTauri(): boolean {
 
 export type LoadResult = {
   archive: Archive;
-  /** 原档案损坏时：已把原文件移走备份，当前从空档案开始。 */
+  /** 原档案损坏时：备份原文件，界面进入只读模式。 */
   notice?: string;
   recovered?: { backupPath: string; reason: string };
 };
 
 async function backupCorruptArchive(raw: string | null): Promise<string> {
   if (isTauri()) {
-    return invoke<string>("backup_archive");
+    return invoke<string>("backup_archive", { corrupt: true });
   }
   const key = `${STORAGE_KEY}.corrupt-${Date.now()}`;
   if (raw != null) localStorage.setItem(key, raw);
-  localStorage.removeItem(STORAGE_KEY);
+
   return key;
 }
 
 /**
  * 读取本地档案。IO 错误直接抛出（调用方应据此禁止写入）；
- * 内容损坏则先备份原文件，再返回空档案，避免后续写入覆盖掉用户数据。
+ * 内容损坏则先备份原文件，由界面提供只读恢复。
  */
 export async function loadArchive(): Promise<LoadResult> {
-  const raw = isTauri()
-    ? await invoke<string>("load_archive")
-    : localStorage.getItem(STORAGE_KEY);
+  const raw = isTauri() ? await invoke<string>("load_archive") : localStorage.getItem(STORAGE_KEY);
   try {
     const archive = parseArchiveText(raw);
     if (raw?.trim()) {
       const parsed = JSON.parse(raw);
-      const needsBackup = (parsed.version ?? 1) < ARCHIVE_VERSION
-        || parsed.trips.some((trip: { fingerprint?: string }, index: number) => trip.fingerprint !== archive.trips[index]?.fingerprint);
+      const needsBackup =
+        (parsed.version ?? 1) < ARCHIVE_VERSION ||
+        parsed.trips.some(
+          (trip: { fingerprint?: string }, index: number) =>
+            trip.fingerprint !== archive.trips[index]?.fingerprint,
+        );
       if (needsBackup) {
         const backupPath = isTauri()
-          ? await invoke<string>("backup_archive", { preserve: true })
+          ? await invoke<string>("backup_archive", { corrupt: false })
           : `${STORAGE_KEY}.before-migration-${Date.now()}`;
         if (!isTauri()) localStorage.setItem(backupPath, raw);
         return { archive, notice: `档案已升级或修正指纹，原始内容已备份到 ${backupPath}` };
@@ -56,20 +59,26 @@ export async function loadArchive(): Promise<LoadResult> {
   }
 }
 
-export async function saveArchive(archive: Archive): Promise<void> {
+export async function saveArchive(archive: Archive, restore = false): Promise<void> {
+  const day = localMinute().slice(0, 10);
   const raw = JSON.stringify(archive, null, 2);
   if (isTauri()) {
-    await invoke("save_archive", { json: raw });
+    await invoke("save_archive", { json: raw, day, restore });
     return;
+  }
+  const previous = localStorage.getItem(STORAGE_KEY);
+  const name = restore ? "restore-" + Date.now() + ".json" : "daily-" + day + ".json";
+  if (previous && !localStorage.getItem(HISTORY + name)) {
+    const names = [name, ...browserHistory()];
+    localStorage.setItem(HISTORY + name, previous);
+    localStorage.setItem(HISTORY, JSON.stringify(names.slice(0, 14)));
+    names.slice(14).forEach((old) => localStorage.removeItem(HISTORY + old));
   }
   localStorage.setItem(STORAGE_KEY, raw);
 }
 
 /** 逐张识别，每张完成后回调一次；识别在 Rust 侧并行进行，回调顺序不保证。 */
-export async function ocrImages(
-  paths: string[],
-  onItem: (item: OcrItem) => void,
-): Promise<void> {
+export async function ocrImages(paths: string[], onItem: (item: OcrItem) => void): Promise<void> {
   if (!isTauri()) {
     for (const path of paths) {
       onItem({ path, text: "", error: "OCR 需要在桌面应用中运行（npm run tauri dev）" });
@@ -146,3 +155,17 @@ export async function readTextFile(path: string): Promise<string> {
 }
 
 export { isTauri };
+
+const HISTORY = STORAGE_KEY + ".history.";
+function browserHistory(): string[] {
+  return JSON.parse(localStorage.getItem(HISTORY) ?? "[]");
+}
+export async function archiveInfo(): Promise<[string, string[]]> {
+  return isTauri() ? invoke("archive_info") : ["当前浏览器本地存储", browserHistory()];
+}
+export async function readHistory(name: string): Promise<string> {
+  if (isTauri()) return invoke("read_history", { name });
+  const raw = localStorage.getItem(HISTORY + name);
+  if (!raw) throw new Error("找不到备份");
+  return raw;
+}

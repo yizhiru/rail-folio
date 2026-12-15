@@ -1,5 +1,6 @@
 import { isValidDate, isValidTime, isValidDayOffset } from "../../domain/tripValidation";
 import { useRef, useState } from "react";
+import { STATUS, localMinute } from "../../domain/status";
 import { arrivalDayOffset } from "../../domain/duration";
 import { parseTicketPrice } from "../../domain/price";
 import { SEAT_CLASSES, type Station, type Trip, type TripInput, type TripSource } from "../../domain/types";
@@ -7,6 +8,7 @@ import { STATION_DATALIST_ID } from "../StationDatalist";
 
 export type TripFormValues = {
   date: string;
+  status: NonNullable<Trip["status"]> | "";
   trainNo: string;
   fromName: string;
   toName: string;
@@ -17,10 +19,13 @@ export type TripFormValues = {
   ticketPrice: string;
   distanceKm: string;
   notes: string;
+  tags: string;
+  journey: string;
 };
 
 export const EMPTY_TRIP_FORM: TripFormValues = {
   date: "",
+  status: "",
   trainNo: "",
   fromName: "",
   toName: "",
@@ -31,21 +36,22 @@ export const EMPTY_TRIP_FORM: TripFormValues = {
   ticketPrice: "",
   distanceKm: "",
   notes: "",
+  tags: "",
+  journey: "",
 };
-
-
 
 type Props = {
   initial?: Partial<TripFormValues>;
   mode: "create" | "edit";
   /** 返回 true 表示已成功保存。 */
-  onSubmit: (values: TripFormValues) => Promise<boolean>;
+  onSubmit: (values: TripFormValues) => Promise<boolean | "conflict">;
   onCancel?: () => void;
 };
 
 export function tripToFormValues(trip: Trip, stationName: (id: string) => string): TripFormValues {
   return {
     date: trip.date,
+    status: trip.status ?? "",
     trainNo: trip.trainNo,
     fromName: stationName(trip.fromStationId),
     toName: stationName(trip.toStationId),
@@ -56,6 +62,8 @@ export function tripToFormValues(trip: Trip, stationName: (id: string) => string
     ticketPrice: trip.ticketPrice != null ? String(trip.ticketPrice) : "",
     distanceKm: trip.distanceKm != null ? String(trip.distanceKm) : "",
     notes: trip.notes ?? "",
+    tags: trip.tags ?? "",
+    journey: trip.journey ?? "",
   };
 }
 
@@ -70,6 +78,7 @@ export function formValuesToTripInput(
   return {
     id: meta.id,
     date: values.date,
+    status: values.status || undefined,
     trainNo: values.trainNo.trim(),
     fromStationId: from.id,
     toStationId: to.id,
@@ -80,6 +89,8 @@ export function formValuesToTripInput(
     ticketPrice: parseTicketPrice(values.ticketPrice),
     distanceKm: values.distanceKm && distance > 0 ? distance : undefined,
     notes: values.notes.trim() || undefined,
+    tags: values.tags.trim() || undefined,
+    journey: values.journey.trim() || undefined,
     source: meta.source,
   };
 }
@@ -88,11 +99,15 @@ export function validateTripForm(values: TripFormValues): string | null {
   if (!values.date || !values.trainNo.trim() || !values.fromName.trim() || !values.toName.trim()) {
     return "日期、车次、出发站、到达站为必填";
   }
+  if (values.status === "completed" && values.date > localMinute().slice(0, 10))
+    return "未来日期不能标为已出行";
   if (!isValidDate(values.date)) return "日期无效";
-  if (values.arrivalDayOffset !== "" && !isValidDayOffset(Number(values.arrivalDayOffset))) return "跨日天数应为 0–30 的整数";
+  if (values.arrivalDayOffset !== "" && !isValidDayOffset(Number(values.arrivalDayOffset)))
+    return "跨日天数应为 0–30 的整数";
   if (values.arrivalDayOffset === "0" && values.departureTime && values.arrivalTime) {
     const minutes = (time: string) => time.split(":").reduce((h, m) => h * 60 + Number(m), 0);
-    if (minutes(values.arrivalTime) < minutes(values.departureTime)) return "当天到达时，到达时刻不能早于出发时刻";
+    if (minutes(values.arrivalTime) < minutes(values.departureTime))
+      return "当天到达时，到达时刻不能早于出发时刻";
   }
   if (values.departureTime && !isValidTime(values.departureTime.trim())) {
     return "出发时刻格式应为 HH:mm";
@@ -131,6 +146,7 @@ export function TripForm({ initial, mode, onSubmit, onCancel }: Props) {
     setMessage(null);
     try {
       const ok = await onSubmit(values);
+      if (ok === "conflict") return;
       if (!ok) {
         setMessage("保存失败，请查看顶部错误提示");
         return;
@@ -139,6 +155,7 @@ export function TripForm({ initial, mode, onSubmit, onCancel }: Props) {
         setValues((current) => ({
           ...current,
           trainNo: "",
+          status: "",
           departureTime: "",
           arrivalTime: "",
           arrivalDayOffset: "",
@@ -156,7 +173,10 @@ export function TripForm({ initial, mode, onSubmit, onCancel }: Props) {
     }
   }
 
-  const days = arrivalDayOffset({ ...values, arrivalDayOffset: values.arrivalDayOffset === "" ? undefined : Number(values.arrivalDayOffset) });
+  const days = arrivalDayOffset({
+    ...values,
+    arrivalDayOffset: values.arrivalDayOffset === "" ? undefined : Number(values.arrivalDayOffset),
+  });
   return (
     <form className="card form-grid" onSubmit={(e) => void submit(e)}>
       <label>
@@ -192,7 +212,15 @@ export function TripForm({ initial, mode, onSubmit, onCancel }: Props) {
       </label>
       <label>
         跨日天数（选填）
-        <input type="number" min={0} max={30} step={1} value={values.arrivalDayOffset} onChange={set("arrivalDayOffset")} placeholder="留空按时刻推断；当天填 0" />
+        <input
+          type="number"
+          min={0}
+          max={30}
+          step={1}
+          value={values.arrivalDayOffset}
+          onChange={set("arrivalDayOffset")}
+          placeholder="留空按时刻推断；当天填 0"
+        />
       </label>
       <label>
         席别
@@ -223,13 +251,37 @@ export function TripForm({ initial, mode, onSubmit, onCancel }: Props) {
           min={1}
           value={values.distanceKm}
           onChange={set("distanceKm")}
-          placeholder="留空则按直线距离估算"
+          placeholder="仅填写已知的实际里程"
         />
       </label>
-      <label style={{ gridColumn: "1 / -1" }}>
+      <label>
+        出行状态
+        <select value={values.status} onChange={set("status")}>
+          <option value="">按开车时间自动判断</option>
+          {Object.entries(STATUS).map(([k, v]) => (
+            <option key={k} value={k}>
+              {v}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label>
         备注
         <input value={values.notes} onChange={set("notes")} />
       </label>
+      <details style={{ gridColumn: "1 / -1" }} open={!!initial?.tags || !!initial?.journey}>
+        <summary>旅行分组与标签</summary>
+        <div className="form-grid filters">
+          <label>
+            旅行名称
+            <input value={values.journey} onChange={set("journey")} placeholder="如 川西之行" />
+          </label>
+          <label>
+            自定义标签
+            <input value={values.tags} onChange={set("tags")} placeholder="用空格或逗号分隔" />
+          </label>
+        </div>
+      </details>
       <div className="toolbar" style={{ gridColumn: "1 / -1" }}>
         <button className="btn" type="submit" disabled={saving}>
           {saving ? "保存中…" : mode === "create" ? "保存行程" : "保存修改"}

@@ -1,9 +1,5 @@
 import { isValidDate, isValidTime, isValidDayOffset } from "../domain/tripValidation";
-import {
-  categoryFromTrainNo,
-  createTripId,
-  tripFingerprint,
-} from "../domain/fingerprint";
+import { categoryFromTrainNo, createTripId, tripFingerprint } from "../domain/fingerprint";
 import { parseTicketPrice } from "../domain/price";
 import { bundledStations } from "../assets/stations";
 import { stationKey } from "../ingest/matchStation";
@@ -88,14 +84,27 @@ export function sanitizeTrip(raw: unknown, fallbackSource: TripSource): Trip | u
   const fromStationId = optionalString(raw.fromStationId);
   const toStationId = optionalString(raw.toStationId);
   if (!date || !isValidDate(date) || !trainNo || !fromStationId || !toStationId) return undefined;
-  if (raw.departureTime && (typeof raw.departureTime !== "string" || !isValidTime(raw.departureTime.trim()))) return undefined;
-  if (raw.arrivalTime && (typeof raw.arrivalTime !== "string" || !isValidTime(raw.arrivalTime.trim()))) return undefined;
+  if (raw.departureTime && (typeof raw.departureTime !== "string" || !isValidTime(raw.departureTime.trim())))
+    return undefined;
+  if (raw.arrivalTime && (typeof raw.arrivalTime !== "string" || !isValidTime(raw.arrivalTime.trim())))
+    return undefined;
   if (raw.arrivalDayOffset != null && !isValidDayOffset(raw.arrivalDayOffset)) return undefined;
-  if (raw.arrivalDayOffset === 0 && typeof raw.departureTime === "string" && typeof raw.arrivalTime === "string") {
+  if (
+    raw.arrivalDayOffset === 0 &&
+    typeof raw.departureTime === "string" &&
+    typeof raw.arrivalTime === "string"
+  ) {
     const minutes = (time: string) => time.split(":").reduce((h, m) => h * 60 + Number(m), 0);
     if (minutes(raw.arrivalTime) < minutes(raw.departureTime)) return undefined;
   }
 
+  if (
+    raw.status != null &&
+    raw.status !== "planned" &&
+    raw.status !== "completed" &&
+    raw.status !== "cancelled"
+  )
+    return undefined;
   const source = (TRIP_SOURCES as readonly string[]).includes(String(raw.source))
     ? (raw.source as TripSource)
     : fallbackSource;
@@ -104,6 +113,7 @@ export function sanitizeTrip(raw: unknown, fallbackSource: TripSource): Trip | u
     : categoryFromTrainNo(trainNo);
 
   return {
+    ...(raw.status ? { status: raw.status } : {}),
     id: optionalString(raw.id) ?? createTripId(),
     date,
     trainNo,
@@ -117,6 +127,8 @@ export function sanitizeTrip(raw: unknown, fallbackSource: TripSource): Trip | u
     ticketPrice: parseTicketPrice(raw.ticketPrice),
     distanceKm: optionalNumber(raw.distanceKm),
     notes: optionalString(raw.notes),
+    tags: optionalString(raw.tags),
+    journey: optionalString(raw.journey),
     source,
     fingerprint: tripFingerprint(date, trainNo, fromStationId, toStationId),
   };
@@ -201,9 +213,11 @@ export function normalizeArchive(parsed: unknown, fallbackSource: TripSource): A
 
   const sanitized = parsed.trips.map((item) => sanitizeTrip(item, fallbackSource));
   let trips = sanitized.filter((item): item is Trip => item != null);
-  const invalidTrips = sanitized.flatMap((item, index) => item ? [] : [index + 1]);
+  const invalidTrips = sanitized.flatMap((item, index) => (item ? [] : [index + 1]));
   if (invalidTrips.length) {
-    throw new ArchiveValidationError(`${invalidTrips.length} 条行程字段异常（第 ${invalidTrips.slice(0, 10).join("、")} 条），请检查日期、时刻和必填字段；原档案已保留`);
+    throw new ArchiveValidationError(
+      `${invalidTrips.length} 条行程字段异常（第 ${invalidTrips.slice(0, 10).join("、")} 条），请检查日期、时刻和必填字段；原档案已保留`,
+    );
   }
   if (new Set(trips.map((trip) => trip.id)).size !== trips.length) {
     throw new ArchiveValidationError("档案存在重复行程 ID，原档案已保留，请修正后重试");
@@ -213,11 +227,12 @@ export function normalizeArchive(parsed: unknown, fallbackSource: TripSource): A
   }
 
   let customStations = Array.isArray(parsed.customStations)
-    ? parsed.customStations
-        .map(sanitizeStation)
-        .filter((item): item is Station => item != null)
+    ? parsed.customStations.map(sanitizeStation).filter((item): item is Station => item != null)
     : [];
-  if (parsed.customStations != null && (!Array.isArray(parsed.customStations) || customStations.length !== parsed.customStations.length)) {
+  if (
+    parsed.customStations != null &&
+    (!Array.isArray(parsed.customStations) || customStations.length !== parsed.customStations.length)
+  ) {
     throw new ArchiveValidationError("自定义车站字段异常，原档案已保留");
   }
   if (new Set(customStations.map((station) => station.id)).size !== customStations.length) {
@@ -227,7 +242,16 @@ export function normalizeArchive(parsed: unknown, fallbackSource: TripSource): A
     ({ trips, customStations } = migrateV2(trips, customStations));
   }
 
-  return { version: ARCHIVE_VERSION, trips, customStations };
+  if (parsed.trash != null && !Array.isArray(parsed.trash)) throw new ArchiveValidationError("回收站格式无效");
+  const trash = (parsed.trash ?? [])
+    .map((row: unknown) => sanitizeTrip(row, fallbackSource))
+    .filter((t): t is Trip => !!t);
+  if (
+    trash.length !== (parsed.trash ?? []).length ||
+    new Set([...trips, ...trash].map((t) => t.id)).size !== trips.length + trash.length
+  )
+    throw new ArchiveValidationError("回收站含无效或重复记录");
+  return { version: ARCHIVE_VERSION, trips, customStations, ...(trash.length ? { trash } : {}) };
 }
 
 /** 解析磁盘 / localStorage 里的档案文本。空文本视为全新档案。 */
@@ -237,9 +261,7 @@ export function parseArchiveText(raw: string | null | undefined): Archive {
   try {
     parsed = JSON.parse(raw);
   } catch (err) {
-    throw new ArchiveParseError(
-      `档案不是合法 JSON：${err instanceof Error ? err.message : String(err)}`,
-    );
+    throw new ArchiveParseError(`档案不是合法 JSON：${err instanceof Error ? err.message : String(err)}`);
   }
   return normalizeArchive(parsed, "json-import");
 }

@@ -32,7 +32,7 @@ export type LineCountBreaks = {
 };
 
 const LINE_BY_TIER: Record<LineTier, { width: number; opacity: number }> = {
-  low: { width: 1.05, opacity: 0.48 },
+  low: { width: 1.25, opacity: 0.58 },
   mid: { width: 1.5, opacity: 0.65 },
   high: { width: 2.15, opacity: 0.86 },
 };
@@ -191,11 +191,7 @@ export type MapGraph = {
  * 城市粒度：城市取 `cityOfStation`，与总览统计同一口径；城市点的位置是其到访车站坐标按次数加权的平均。
  * 车站粒度：逐站，一站一个点。
  */
-export function buildMapGraph(
-  trips: Trip[],
-  stations: Station[],
-  granularity: MapGranularity,
-): MapGraph {
+export function buildMapGraph(trips: Trip[], stations: Station[], granularity: MapGranularity): MapGraph {
   const stationMap = new Map(stations.map((station) => [station.id, station]));
   const visits = stationVisits(trips);
   const nodes = new Map<string, MapNode>();
@@ -285,20 +281,12 @@ export function buildMapGraph(
 }
 
 /** 按「起点 → 终点」聚合的线段，车型合并进次数。 */
-export function tripLines(
-  trips: Trip[],
-  stations: Station[],
-  granularity: MapGranularity,
-): TripLine[] {
+export function tripLines(trips: Trip[], stations: Station[], granularity: MapGranularity): TripLine[] {
   return buildMapGraph(trips, stations, granularity).lines;
 }
 
 /** 起点或终点缺坐标、因此画不到地图上的行程数。 */
-export function countUnplottedTrips(
-  trips: Trip[],
-  stations: Station[],
-  granularity: MapGranularity,
-): number {
+export function countUnplottedTrips(trips: Trip[], stations: Station[], granularity: MapGranularity): number {
   return buildMapGraph(trips, stations, granularity).unplotted;
 }
 

@@ -11,8 +11,9 @@ import {
   openOcrModelDir,
   sync12306Orders,
 } from "../../data/repository";
-import { findDuplicate, tripFingerprint } from "../../domain/fingerprint";
-import { annotateDuplicateDraft, tripNeedsFill } from "../../domain/tripFill";
+import { draftsFromSmartText, tripInputsFromDrafts } from "../../ingest/fromSmartText";
+import { tripFingerprint } from "../../domain/fingerprint";
+import { annotateDuplicateDraft } from "../../domain/tripFill";
 import type {
   OcrItem,
   OcrModelStatus,
@@ -27,9 +28,9 @@ import { parseTicketText } from "../../ingest/parseTicket";
 
 const IMAGE_EXT = /\.(png|jpe?g|webp|heic|heif|tiff?|bmp)$/i;
 const MAX_BATCH = 200;
-const DESKTOP_ONLY = "识别图片请用桌面应用启动：npm run tauri dev";
+const DESKTOP_ONLY = "请在桌面应用中使用图片识别和订单同步";
 const PASSENGER_KEY = "rail-folio.passengerName";
-const MODEL_MISSING_HINT = "识别图片需要先安装 OCR 模型：请在下方「OCR 模型」里下载，或导入已下载的模型文件";
+const MODEL_MISSING_HINT = "已保留所选图片。安装识别模型后会自动继续。";
 
 function formatMb(bytes: number): string {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
@@ -67,7 +68,21 @@ export type IngestOptions = {
   onDropStarted?: () => void;
 };
 
-export type DraftPatch = Partial<Pick<TripDraft["parsed"], "date" | "trainNo" | "fromName" | "toName" | "departureTime" | "arrivalTime" | "arrivalDayOffset" | "seatClass" | "ticketPrice" | "notes">> & {
+export type DraftPatch = Partial<
+  Pick<
+    TripDraft["parsed"],
+    | "date"
+    | "trainNo"
+    | "fromName"
+    | "toName"
+    | "departureTime"
+    | "arrivalTime"
+    | "arrivalDayOffset"
+    | "seatClass"
+    | "ticketPrice"
+    | "notes"
+  >
+> & {
   selected?: boolean;
 };
 
@@ -77,6 +92,9 @@ export type DraftPatch = Partial<Pick<TripDraft["parsed"], "date" | "trainNo" | 
  */
 export function useIngest(options: IngestOptions) {
   const { trips, stations, onCommit, onEnsureStation, onDropStarted } = options;
+  const [text, setText] = useState("");
+  const [parsedText, setParsedText] = useState("");
+  const pending = useRef<string[]>([]);
   const committingRef = useRef(false);
   const [committing, setCommitting] = useState(false);
   const [source, setSource] = useState<TripSource>("ocr");
@@ -152,9 +170,11 @@ export function useIngest(options: IngestOptions) {
       try {
         const models = await refreshOcrModels();
         if (!models?.ready) {
+          pending.current = input;
           setMessage(models ? MODEL_MISSING_HINT : "无法读取 OCR 模型状态");
           return;
         }
+        pending.current = [];
         setMessage("正在扫描文件…");
         const expanded: string[] = [];
         for (const path of input) {
@@ -164,9 +184,7 @@ export function useIngest(options: IngestOptions) {
             expanded.push(...(await listImages(path)));
           }
         }
-        const known = new Set(
-          draftsRef.current.map((draft) => draft.imagePath).filter(Boolean),
-        );
+        const known = new Set(draftsRef.current.map((draft) => draft.imagePath).filter(Boolean));
         const unique = [...new Set(expanded)].filter((path) => !known.has(path));
         if (unique.length === 0) {
           setMessage(
@@ -177,12 +195,25 @@ export function useIngest(options: IngestOptions) {
         const capped = unique.slice(0, MAX_BATCH);
         let done = 0;
         setMessage(`正在识别 0 / ${capped.length}`);
-        await ocrImages(capped, (item) => {
-          done += 1;
-          setMessage(`正在识别 ${done} / ${capped.length}`);
-          const draft = toDraft(item);
-          setDrafts((current) => [...current, draft]);
-        });
+        let batch: TripDraft[] = [];
+        const flush = () => {
+          const chunk = batch;
+          batch = [];
+          if (chunk.length) setDrafts((current) => [...current, ...chunk]);
+        };
+        try {
+          await ocrImages(capped, (item) => {
+            done += 1;
+            batch.push(toDraft(item));
+            if (done === capped.length) flush();
+            else if (batch.length >= 8) {
+              flush();
+              setMessage(`正在识别 ${done} / ${capped.length}`);
+            }
+          });
+        } finally {
+          flush();
+        }
         setMessage(
           unique.length > MAX_BATCH
             ? `已加入 ${capped.length} 张（单次最多 ${MAX_BATCH} 张，其余请再拖一次）`
@@ -205,6 +236,10 @@ export function useIngest(options: IngestOptions) {
       setModelBusy(true);
       try {
         const status = await task();
+        if (status?.ready && pending.current.length) {
+          modelBusyRef.current = false;
+          await recognizePaths(pending.current);
+        }
         if (status) {
           setOcrModels(status);
           setModelMessage(describeModels(status));
@@ -216,7 +251,7 @@ export function useIngest(options: IngestOptions) {
         setModelBusy(false);
       }
     },
-    [],
+    [recognizePaths],
   );
 
   const downloadModels = useCallback(async () => {
@@ -267,12 +302,8 @@ export function useIngest(options: IngestOptions) {
     const selected = await open({
       multiple: true,
       title:
-        sourceRef.current === "12306-screenshot"
-          ? "选择 12306 订单截图（可多选）"
-          : "选择火车票图片（可多选）",
-      filters: [
-        { name: "Images", extensions: ["png", "jpg", "jpeg", "webp", "heic", "tif", "tiff"] },
-      ],
+        sourceRef.current === "12306-screenshot" ? "选择 12306 订单截图（可多选）" : "选择火车票图片（可多选）",
+      filters: [{ name: "Images", extensions: ["png", "jpg", "jpeg", "webp", "heic", "tif", "tiff"] }],
     });
     if (!selected) return;
     await recognizePaths(Array.isArray(selected) ? selected : [selected]);
@@ -339,6 +370,7 @@ export function useIngest(options: IngestOptions) {
   const clearDrafts = useCallback(() => {
     if (committingRef.current) return;
     setDrafts([]);
+    setParsedText("");
     setMessage(null);
   }, []);
 
@@ -348,7 +380,7 @@ export function useIngest(options: IngestOptions) {
       setMessage(DESKTOP_ONLY);
       return;
     }
-    if (busyRef.current || committingRef.current) return;
+    if (busyRef.current || committingRef.current || modelBusyRef.current) return;
     const passenger = passengerRef.current.trim();
     if (!passenger) {
       setMessage("请先填写乘车人姓名：同一订单里可能有多位乘车人，只同步这一位的行程");
@@ -394,7 +426,9 @@ export function useIngest(options: IngestOptions) {
         if (skipped > 0) {
           setMessage(`没有可补充的行程，已跳过 ${skipped} 条（档案或当前列表中已有）`);
         } else {
-          setMessage(tickets.length > 0 ? "读到了车票，但没有可入库的有效行程（可能都已退改）" : "没有读到订单");
+          setMessage(
+            tickets.length > 0 ? "读到了车票，但没有可入库的有效行程（可能都已退改）" : "没有读到订单",
+          );
         }
         return;
       }
@@ -417,66 +451,24 @@ export function useIngest(options: IngestOptions) {
     committingRef.current = true;
     setCommitting(true);
     try {
-      const chosen = draftsRef.current.filter((draft) => draft.selected);
-      if (chosen.length === 0) {
-        setMessage("请先勾选要入库的记录");
+      const { inputs, importedIds, unchangedIds, skippedDup, skippedIncomplete, supplements, cancellations } =
+        tripInputsFromDrafts(draftsRef.current, onEnsureStation, tripsRef.current);
+      if (inputs.length && !(await onCommit(inputs))) {
+        setMessage("写入失败，记录仍保留在列表里");
         return;
       }
-      const committedIds = new Set<string>();
-      const payload: TripInput[] = [];
-      for (const draft of chosen) {
-        const fromName = draft.parsed.fromName?.trim();
-        const toName = draft.parsed.toName?.trim();
-        const { date, trainNo } = draft.parsed;
-        if (!date || !trainNo || !fromName || !toName) continue;
-        const from = onEnsureStation(fromName);
-        const to = onEnsureStation(toName);
-        const fingerprint = tripFingerprint(date, trainNo, from.id, to.id);
-        const dup = findDuplicate({ fingerprint }, tripsRef.current);
-        if (dup && !tripNeedsFill(dup, draft.parsed)) {
-          committedIds.add(draft.id);
-          continue;
-        }
-        committedIds.add(draft.id);
-        payload.push({
-          date,
-          trainNo,
-          fromStationId: from.id,
-          toStationId: to.id,
-          departureTime: draft.parsed.departureTime,
-          arrivalTime: draft.parsed.arrivalTime,
-          arrivalDayOffset: draft.parsed.arrivalDayOffset,
-          seatClass: draft.parsed.seatClass,
-          ticketPrice: draft.parsed.ticketPrice,
-          notes: draft.parsed.notes,
-          source: draft.parsed.source ?? sourceRef.current,
-        });
+      const finished = new Set([...importedIds, ...unchangedIds]);
+      setDrafts((current) => current.filter((d) => !finished.has(d.id)));
+      if (
+        !skippedIncomplete &&
+        text === parsedText &&
+        draftsRef.current.every((d) => d.parsed.source !== "manual" || finished.has(d.id))
+      ) {
+        setText("");
+        setParsedText("");
       }
-      if (payload.length === 0) {
-        if (committedIds.size > 0) {
-          setDrafts((current) => current.filter((draft) => !committedIds.has(draft.id)));
-          setMessage("勾选的记录都已在档案中，没有可补充的信息");
-          return;
-        }
-        setMessage("勾选的记录缺少日期 / 车次 / 车站，请先补全");
-        return;
-      }
-      const persisted = await onCommit(payload);
-      if (!persisted) {
-        setMessage("写入档案失败，记录仍保留在列表里");
-        return;
-      }
-      setDrafts((current) => current.filter((draft) => !committedIds.has(draft.id)));
-      const skippedDup = committedIds.size - payload.length;
-      const skippedIncomplete = chosen.length - committedIds.size;
-      const extras = [
-        skippedDup > 0 ? `${skippedDup} 条已在档案中` : "",
-        skippedIncomplete > 0 ? `${skippedIncomplete} 条信息不完整未入库` : "",
-      ].filter(Boolean);
       setMessage(
-        extras.length > 0
-          ? `已写入 ${payload.length} 条，另有 ${extras.join("，")}`
-          : `已写入 ${payload.length} 条`,
+        `新增 ${inputs.length - supplements - cancellations} 条 · 取消 ${cancellations} 条 · 补充 ${supplements} 条 · 重复 ${skippedDup} 条 · 待补全 ${skippedIncomplete} 条`,
       );
     } catch (err) {
       setMessage(`写入失败：${err instanceof Error ? err.message : String(err)}`);
@@ -484,9 +476,23 @@ export function useIngest(options: IngestOptions) {
       committingRef.current = false;
       setCommitting(false);
     }
-  }, [onCommit, onEnsureStation]);
+  }, [onCommit, onEnsureStation, text, parsedText]);
 
   return {
+    text,
+    setText,
+    parsedText,
+    parseText() {
+      const incoming = draftsFromSmartText(text, stations, trips);
+      if (incoming.length) {
+        setDrafts((old) => [...incoming, ...old.filter((d) => d.parsed.source !== "manual")]);
+        setParsedText(text);
+        setMessage(`已解析 ${incoming.length} 条，请核对后导入`);
+      } else setMessage("未识别到行程，请检查日期、车次和站名");
+    },
+    setDrafts,
+    stations,
+    trips,
     source,
     setSource,
     drafts,

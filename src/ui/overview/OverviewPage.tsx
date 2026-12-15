@@ -1,17 +1,14 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { save } from "@tauri-apps/plugin-dialog";
-import { isTauri, writeBinaryFile } from "../../data/repository";
+import { useMemo, useState, type ReactNode } from "react";
 import { formatDateCn } from "../../domain/dateLabel";
 import { formatTicketPrice } from "../../domain/price";
 import type { Station, Trip } from "../../domain/types";
 import { summarizeTrips, type OverviewStats } from "../../stats/summarize";
 import { EChart } from "../charts/EChart";
 import type { EChartsOption } from "../charts/echarts";
-import { ActionMenu } from "../ActionMenu";
+import type { TripScope } from "../trips/TripsPage";
 import { DurationValue } from "../DurationValue";
-import { IconImage } from "../navIcons";
 import { TripMap } from "../map/TripMap";
-import { useMapGranularity } from "../map/useMapGranularity";
+import { useExplorer } from "../map/useExplorer";
 import {
   buildYearCountOption,
   buildYearFootprintOption,
@@ -20,27 +17,19 @@ import {
   spendSummary,
   yearWindow,
 } from "./yearChart";
+import { localMinute } from "../../domain/status";
+import { compareTripsRecentFirst } from "../../domain/sortTrips";
 import { ShareCardDialog } from "./ShareCardDialog";
-import { copyImageBlob, downloadBlob, renderShareCard } from "./shareCard";
-
 type Props = {
   trips: Trip[];
   stations: Station[];
-  onLoadDemo: () => void;
+  browse: (scope: TripScope) => void;
 };
 
 type HighlightTrip = { date: string; trainNo: string; fromName: string; toName: string };
 
 /** 最贵 / 最长一程：主数字一行；下面一行是「起点 → 终点」加灰色的「日期 · 车次」。 */
-function HighlightCard({
-  label,
-  value,
-  trip,
-}: {
-  label: string;
-  value: ReactNode;
-  trip?: HighlightTrip;
-}) {
+function HighlightCard({ label, value, trip }: { label: string; value: ReactNode; trip?: HighlightTrip }) {
   return (
     <article className="card">
       <div className="label">{label}</div>
@@ -102,9 +91,24 @@ function buildOptions(stats: OverviewStats) {
   return { cityOption };
 }
 
-export function OverviewPage({ trips, stations, onLoadDemo }: Props) {
+export function OverviewPage({ trips, stations, browse }: Props) {
   const stats = useMemo(() => summarizeTrips(trips, stations), [trips, stations]);
-  const [granularity, setGranularity] = useMapGranularity();
+  const explorer = useExplorer(stations);
+  const memories = useMemo(() => {
+    const sorted = [...trips].sort(compareTripsRecentFirst).reverse();
+    const today = localMinute().slice(0, 10);
+    const then = sorted.filter((t) => t.date < today && t.date.slice(5) === today.slice(5));
+    const n = Math.floor(trips.length / 100) * 100;
+    const firstTrain = sorted.find((t) => t.trainNo === sorted[sorted.length - 1].trainNo)!;
+    return [
+      { label: "第一程", rows: [sorted[0]] },
+      ...(then.length ? [{ label: "那年今日", rows: then }] : []),
+      ...(n ? [{ label: "第 " + n + " 程", rows: [sorted[n - 1]] }] : []),
+      ...(firstTrain !== sorted[0] && firstTrain !== sorted[sorted.length - 1]
+        ? [{ label: "首次乘坐 " + firstTrain.trainNo, rows: [firstTrain] }]
+        : []),
+    ];
+  }, [trips]);
   const { cityOption } = useMemo(() => buildOptions(stats), [stats]);
   // 年度三张图共用一个年份窗口：最近 16 年，更早的往前翻。
   const [yearPage, setYearPage] = useState(0);
@@ -113,94 +117,6 @@ export function OverviewPage({ trips, stations, onLoadDemo }: Props) {
   const spendLabel = spendSummary(stats.totalTicketPrice, stats.pricedTripCount);
   const yearSpendOption = useMemo(() => buildYearSpendOption(yearView.years), [yearView.years]);
   const yearFootprintOption = useMemo(() => buildYearFootprintOption(yearView.years), [yearView.years]);
-  const [shareUrl, setShareUrl] = useState<string | null>(null);
-  const shareBlobRef = useRef<Blob | null>(null);
-  const [shareBusy, setShareBusy] = useState(false);
-  const [shareError, setShareError] = useState<string | null>(null);
-  const [shareNotice, setShareNotice] = useState<string | null>(null);
-  const mountedRef = useRef(true);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    return () => {
-      if (shareUrl) URL.revokeObjectURL(shareUrl);
-    };
-  }, [shareUrl]);
-
-  async function generateShare() {
-    if (shareBusy) return;
-    setShareBusy(true);
-    setShareError(null);
-    setShareNotice(null);
-    try {
-      const blob = await renderShareCard(trips, stations, stats, granularity);
-      if (!mountedRef.current) return;
-      shareBlobRef.current = blob;
-      setShareUrl((current) => {
-        if (current) URL.revokeObjectURL(current);
-        return URL.createObjectURL(blob);
-      });
-    } catch (err) {
-      if (!mountedRef.current) return;
-      setShareError(err instanceof Error ? err.message : String(err));
-    } finally {
-      if (mountedRef.current) setShareBusy(false);
-    }
-  }
-
-  async function copyShare() {
-    const blob = shareBlobRef.current;
-    if (!blob) return;
-    setShareError(null);
-    try {
-      await copyImageBlob(blob);
-      setShareNotice("已复制，可直接粘贴到微信、朋友圈或其他社交软件");
-    } catch (err) {
-      setShareError(err instanceof Error ? err.message : String(err));
-    }
-  }
-
-  async function saveShare() {
-    const blob = shareBlobRef.current;
-    if (!blob) return;
-    setShareError(null);
-    try {
-      if (isTauri()) {
-        const path = await save({
-          defaultPath: "火车记-足迹.png",
-          filters: [{ name: "PNG", extensions: ["png"] }],
-        });
-        if (!path) return;
-        await writeBinaryFile(path, new Uint8Array(await blob.arrayBuffer()));
-        setShareNotice(`已保存到 ${path}`);
-        return;
-      }
-      downloadBlob(blob, "火车记-足迹.png");
-      setShareNotice("已开始下载");
-    } catch (err) {
-      setShareError(err instanceof Error ? err.message : String(err));
-    }
-  }
-
-  if (trips.length === 0) {
-    return (
-      <section className="page">
-        <div className="card empty">
-          <p>还没有乘车记录。可以从票面图片导入，或先载入示例数据看看总览。</p>
-          <button className="btn" type="button" onClick={onLoadDemo}>
-            载入示例数据
-          </button>
-        </div>
-      </section>
-    );
-  }
-
   return (
     <section className="page">
       <div className="cards">
@@ -211,7 +127,7 @@ export function OverviewPage({ trips, stations, onLoadDemo }: Props) {
         <article className="card">
           <div className="label">到过车站</div>
           <div className="value">{stats.stationCount}</div>
-          {stats.topStation ? (
+          {stats.topStation && stats.topStation.count > 1 ? (
             <div className="hint">
               最常出现：{stats.topStation.name}（{stats.topStation.count} 次）
             </div>
@@ -223,13 +139,18 @@ export function OverviewPage({ trips, stations, onLoadDemo }: Props) {
         </article>
         <article className="card">
           <div className="label">乘车时长</div>
-          <DurationValue minutes={stats.totalMinutes} />
+          <DurationValue minutes={stats.timedTripCount ? stats.totalMinutes : null} />
+          <div className="hint">
+            已统计 {stats.timedTripCount} / {stats.tripCount} 程
+          </div>
         </article>
         <article className="card">
           <div className="label">总花费</div>
           <div className="value value-compact">{stats.ticketPriceLabel}</div>
           {stats.pricedTripCount > 0 && stats.pricedTripCount < stats.tripCount ? (
-            <div className="hint">已填 {stats.pricedTripCount} 条</div>
+            <div className="hint">
+              已统计 {stats.pricedTripCount} / {stats.tripCount} 程
+            </div>
           ) : null}
         </article>
       </div>
@@ -238,26 +159,23 @@ export function OverviewPage({ trips, stations, onLoadDemo }: Props) {
         <TripMap
           trips={trips}
           stations={stations}
-          granularity={granularity}
-          onGranularityChange={setGranularity}
-          actions={
-            <ActionMenu
-              busy={shareBusy}
-              items={[
-                {
-                  id: "share",
-                  label: shareBusy ? "生成中…" : "生成分享图片",
-                  icon: <IconImage />,
-                  disabled: shareBusy,
-                  onSelect: () => void generateShare(),
-                },
-              ]}
-            />
-          }
+          {...explorer.map}
+          browse={browse}
+          actions={<ShareCardDialog trips={trips} stations={stations} granularity={explorer.map.granularity} />}
         />
       </div>
-      {shareError && !shareUrl ? <div className="notice">{shareError}</div> : null}
-
+      <div className="toolbar memories">
+        <strong>旅行记忆</strong>
+        {memories.map((m) => (
+          <button
+            key={m.label}
+            className="link"
+            onClick={() => browse({ label: m.label, ids: new Set(m.rows.map((t) => t.id)) })}
+          >
+            {m.label}　{m.rows[0].date} · {m.rows[0].trainNo}
+          </button>
+        ))}
+      </div>
       <div className="grid-years">
         <article className="card">
           <div className="card-head year-head">
@@ -301,8 +219,14 @@ export function OverviewPage({ trips, stations, onLoadDemo }: Props) {
           <div className="card-head year-head">
             <div className="label">年度新增足迹</div>
             <div className="new-places-legend">
-              <span><i className="new-places-city" aria-hidden="true" />新增城市</span>
-              <span><i className="new-places-station" aria-hidden="true" />新增车站</span>
+              <span>
+                <i className="new-places-city" aria-hidden="true" />
+                新增城市
+              </span>
+              <span>
+                <i className="new-places-station" aria-hidden="true" />
+                新增车站
+              </span>
             </div>
           </div>
           <EChart option={yearFootprintOption} className="chart-wrap" />
@@ -312,7 +236,7 @@ export function OverviewPage({ trips, stations, onLoadDemo }: Props) {
       <div className="grid-stats">
         <article className="card">
           <div className="label">常去城市</div>
-          <EChart option={cityOption} className="chart-wrap" />
+          <EChart option={cityOption} onPick={explorer.city} className="chart-wrap" />
         </article>
         <article className="card stack">
           <div className="label">常坐线路</div>
@@ -328,7 +252,9 @@ export function OverviewPage({ trips, stations, onLoadDemo }: Props) {
                 {stats.topRoutes.map((row) => (
                   <tr key={`${row.fromName}|${row.toName}`}>
                     <td>
-                      {row.fromName} → {row.toName}
+                      <button className="link" onClick={() => explorer.route(row.fromName, row.toName)}>
+                        {row.fromName} → {row.toName}
+                      </button>
                     </td>
                     <td className="num">{row.tripCount}</td>
                   </tr>
@@ -354,25 +280,6 @@ export function OverviewPage({ trips, stations, onLoadDemo }: Props) {
           trip={stats.longestTrip}
         />
       </div>
-      {shareUrl ? (
-        <ShareCardDialog
-          imageUrl={shareUrl}
-          busy={shareBusy}
-          error={shareError}
-          notice={shareNotice}
-          onCopy={() => void copyShare()}
-          onSave={() => void saveShare()}
-          onClose={() => {
-            setShareUrl((current) => {
-              if (current) URL.revokeObjectURL(current);
-              return null;
-            });
-            shareBlobRef.current = null;
-            setShareError(null);
-            setShareNotice(null);
-          }}
-        />
-      ) : null}
     </section>
   );
 }

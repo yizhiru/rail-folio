@@ -3,10 +3,13 @@ import { echarts, type EChartsOption, type EChartsType } from "./echarts";
 
 type Props = {
   option: EChartsOption;
+  onPick?: (name: string) => void;
   className?: string;
 };
 
-export function EChart({ option, className }: Props) {
+export function EChart({ option, className, onPick }: Props) {
+  const handler = useRef(onPick);
+  handler.current = onPick;
   const ref = useRef<HTMLDivElement>(null);
   const chartRef = useRef<EChartsType | null>(null);
 
@@ -14,6 +17,7 @@ export function EChart({ option, className }: Props) {
     if (!ref.current) return;
     const chart = echarts.init(ref.current, undefined, { renderer: "canvas" });
     chartRef.current = chart;
+    chart.on("click", (p) => handler.current?.(p.name));
     const observer = new ResizeObserver(() => chart.resize());
     observer.observe(ref.current);
     return () => {

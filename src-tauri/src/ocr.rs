@@ -275,17 +275,7 @@ fn ocr_one(engine: &OcrEngine, models: &ModelPaths, threads: usize, path: String
 fn recognize(ocr: &mut OcrLite, path: &str) -> Result<String, String> {
     let image = load_image(path)?;
     let result = ocr
-        .detect_angle_rollback(
-            &image,
-            50,
-            DETECT_MAX_SIDE,
-            0.5,
-            0.3,
-            1.6,
-            true,
-            false,
-            0.8,
-        )
+        .detect_angle_rollback(&image, 50, DETECT_MAX_SIDE, 0.5, 0.3, 1.6, true, false, 0.8)
         .map_err(|e| e.to_string())?;
     Ok(blocks_to_text(result.text_blocks))
 }
@@ -631,7 +621,9 @@ pub async fn ocr_import_models(
             .filter_map(|role| pick_for_role(role, &candidates).map(|path| (role, path)))
             .collect();
         if picked.is_empty() {
-            return Err("没有找到可用的模型文件：文件名需要包含 det、cls 或 rec，且扩展名为 .onnx".into());
+            return Err(
+                "没有找到可用的模型文件：文件名需要包含 det、cls 或 rec，且扩展名为 .onnx".into(),
+            );
         }
 
         // 先复制成 `.import`，验证通过再改名，避免坏模型覆盖掉能用的。
@@ -687,7 +679,9 @@ fn collect_onnx(path: &Path, depth: u32, out: &mut Vec<PathBuf>) {
         if depth > 2 {
             return;
         }
-        let Ok(entries) = fs::read_dir(path) else { return };
+        let Ok(entries) = fs::read_dir(path) else {
+            return;
+        };
         for entry in entries.flatten() {
             collect_onnx(&entry.path(), depth + 1, out);
         }
@@ -841,14 +835,43 @@ mod tests {
         let agent = http_agent();
         for url in spec.urls {
             let mut last = (0, 0);
-            download_from(&agent, url, spec, &dir, &mut |done, total| last = (done, total))
-                .unwrap_or_else(|e| panic!("{url} 下载失败：{e}"));
+            download_from(&agent, url, spec, &dir, &mut |done, total| {
+                last = (done, total)
+            })
+            .unwrap_or_else(|e| panic!("{url} 下载失败：{e}"));
             assert_eq!(file_len(&dir.join(spec.file)), spec.size, "{url}");
             assert_eq!(last.0, spec.size, "{url}");
             assert!(!dir.join(format!("{}.part", spec.file)).exists());
             fs::remove_file(dir.join(spec.file)).unwrap();
         }
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// 浏览器测试生成的合成票面，不读取用户档案。仅显式执行时下载模型。
+    #[test]
+    #[ignore = "需要联网及 npm run test:e2e 生成的匿名票面"]
+    fn anonymous_ticket_recognition() {
+        let image = Path::new(env!("CARGO_MANIFEST_DIR")).join("../test-results/ticket.png");
+        assert!(image.is_file(), "请先运行 npm run test:e2e");
+        let dir = std::env::temp_dir().join(format!("rail-folio-fixture-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let result = (|| -> Result<String, String> {
+            for spec in &MODELS {
+                download_model(spec, &dir, &mut |_, _| {})?;
+            }
+            let paths = ModelPaths {
+                det: dir.join(spec_for(Role::Det).file),
+                cls: dir.join(spec_for(Role::Cls).file),
+                rec: dir.join(spec_for(Role::Rec).file),
+            };
+            let mut ocr = paths.load(2)?;
+            recognize(&mut ocr, image.to_str().unwrap())
+        })();
+        let _ = fs::remove_dir_all(&dir);
+        let text = result.unwrap().replace(char::is_whitespace, "");
+        for expected in ["上海虹桥", "南京南", "G123", "09:00"] {
+            assert!(text.contains(expected), "未识别 {expected}: {text}");
+        }
     }
 
     /// 真实模型冒烟测试：设置 `RAIL_FOLIO_OCR_MODELS`（模型目录）和 `RAIL_FOLIO_OCR_IMAGE`（图片）后运行。

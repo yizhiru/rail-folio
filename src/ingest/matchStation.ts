@@ -2,16 +2,25 @@ import { cityFromStationName } from "../domain/city";
 import type { Station } from "../domain/types";
 
 export function stationKey(name: string): string {
-  return name.trim().replace(/(火车站|站)$/, "").trim();
+  return name
+    .trim()
+    .replace(/(火车站|站)$/, "")
+    .trim();
 }
 
-export function lookupStation(name: string, stations: Station[]): Station | undefined {
+const indexes = new WeakMap<Station[], Map<string, Station>>();
+export function lookupStation(name: string, stations: Station[]) {
+  let index = indexes.get(stations);
+  if (!index) {
+    index = new Map();
+    for (const s of stations) {
+      const key = stationKey(s.name);
+      if (!index.has(key)) index.set(key, s);
+    }
+    indexes.set(stations, index);
+  }
   const key = stationKey(name);
-  if (!key) return undefined;
-  return (
-    stations.find((station) => stationKey(station.name) === key) ??
-    stations.find((station) => station.name === name)
-  );
+  return key ? index.get(key) : undefined;
 }
 
 export function ensureStation(name: string, stations: Station[]): Station {
@@ -25,8 +34,22 @@ export function ensureStation(name: string, stations: Station[]): Station {
   };
 }
 
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const names = new WeakMap<Station[], Map<string, Station[]>>();
+function stationPrefixes(stations: Station[]) {
+  let index = names.get(stations);
+  if (!index) {
+    index = new Map();
+    for (const s of stations) {
+      const key = stationKey(s.name);
+      if (key.length < 2) continue;
+      const prefix = key.slice(0, 2);
+      const bucket = index.get(prefix) ?? [];
+      bucket.push(s);
+      index.set(prefix, bucket);
+    }
+    names.set(stations, index);
+  }
+  return index;
 }
 
 type StationHit = { station: Station; index: number; length: number };
@@ -53,16 +76,16 @@ export function extractStationPair(
   stations: Station[],
 ): { from?: Station; to?: Station; fromName?: string; toName?: string } {
   const normalized = text.replace(/\s+/g, "");
-  const ranked = [...stations].sort((a, b) => b.name.length - a.name.length);
+  const index = stationPrefixes(stations);
   const hits: StationHit[] = [];
-
-  for (const station of ranked) {
-    const key = stationKey(station.name);
-    if (key.length < 2) continue;
-    const pattern = new RegExp(escapeRegExp(key) + "站?");
-    const match = pattern.exec(normalized);
-    if (!match || match.index < 0) continue;
-    hits.push({ station, index: match.index, length: match[0].length });
+  const seen = new Set<string>();
+  for (let i = 0; i < normalized.length - 1; i++) {
+    for (const station of index.get(normalized.slice(i, i + 2)) ?? []) {
+      const key = stationKey(station.name);
+      if (seen.has(station.id) || !normalized.startsWith(key, i)) continue;
+      seen.add(station.id);
+      hits.push({ station, index: i, length: key.length + Number(normalized[i + key.length] === "站") });
+    }
   }
 
   const { from, to } = pickStationPair(hits);

@@ -46,10 +46,9 @@ async function renderMapImage(
   const chart = echarts.init(host, undefined, { renderer: "canvas", devicePixelRatio: 1 });
   try {
     const finished = waitForChartFinished(chart);
-    chart.setOption(
-      buildTripMapOption(trips, stations, { granularity, share: true, roam: false }),
-      { notMerge: true },
-    );
+    chart.setOption(buildTripMapOption(trips, stations, { granularity, share: true, roam: false }), {
+      notMerge: true,
+    });
     await finished;
     await new Promise<void>((resolve) => {
       window.setTimeout(resolve, 80);
@@ -126,7 +125,8 @@ function drawDuration(
   });
 }
 
-function paintChrome(ctx: CanvasRenderingContext2D, stats: OverviewStats): void {
+export type PosterOptions = { portrait: boolean; metrics: string[]; period: string; highlights: string[] };
+function paintChrome(ctx: CanvasRenderingContext2D, stats: OverviewStats, options?: PosterOptions): void {
   const w = SHARE_WIDTH;
   const footerTop = MAP_HEIGHT;
 
@@ -138,11 +138,12 @@ function paintChrome(ctx: CanvasRenderingContext2D, stats: OverviewStats): void 
   ctx.font = `400 26px ${FONT}`;
   const years = stats.byYear.map((item) => item.year);
   const span =
-    years.length === 0
+    options?.period ??
+    (years.length === 0
       ? ""
       : years[0] === years[years.length - 1]
         ? years[0]
-        : `${years[0]} – ${years[years.length - 1]}`;
+        : `${years[0]} – ${years[years.length - 1]}`);
   ctx.fillText(span ? `个人铁路足迹  ·  ${span}` : "个人铁路足迹", 72, 122);
 
   ctx.fillStyle = "#0b1018";
@@ -155,14 +156,21 @@ function paintChrome(ctx: CanvasRenderingContext2D, stats: OverviewStats): void 
   ctx.lineTo(w - 72, footerTop + 28);
   ctx.stroke();
 
-  const items = shareFooterStats(stats);
+  const items = [{ label: "乘车次数", value: String(stats.tripCount) }, ...shareFooterStats(stats)].filter(
+    (item) => !options || options.metrics.includes(item.label),
+  );
+  if (!items.length) return;
   const col = (w - 144) / items.length;
   const valueY = footerTop + 148;
   const labelY = footerTop + 214;
   items.forEach((item, index) => {
     const x = 72 + col * index + col / 2;
     ctx.textAlign = "center";
-    if (item.duration) {
+    if (item.label === "乘车时长" && !stats.timedTripCount) {
+      ctx.fillStyle = "#ece7dc";
+      ctx.font = `600 60px ${FONT}`;
+      ctx.fillText("—", x, valueY);
+    } else if (item.duration) {
       drawDuration(ctx, item.duration, x, valueY, col - 28);
     } else {
       ctx.fillStyle = "#ece7dc";
@@ -172,7 +180,13 @@ function paintChrome(ctx: CanvasRenderingContext2D, stats: OverviewStats): void 
     ctx.textAlign = "center";
     ctx.fillStyle = "#9aa6b5";
     ctx.font = `400 26px ${FONT}`;
-    ctx.fillText(item.label, x, labelY);
+    const count =
+      item.label === "乘车时长"
+        ? stats.timedTripCount
+        : item.label === "总花费"
+          ? stats.pricedTripCount
+          : stats.tripCount;
+    ctx.fillText(item.label + (count < stats.tripCount ? ` (${count}/${stats.tripCount})` : ""), x, labelY);
   });
 }
 
@@ -181,19 +195,29 @@ export async function renderShareCard(
   stations: Station[],
   stats: OverviewStats,
   granularity: MapGranularity,
+  options?: PosterOptions,
 ): Promise<Blob> {
   const mapImage = await renderMapImage(trips, stations, granularity);
   const canvas = document.createElement("canvas");
   canvas.width = SHARE_WIDTH;
-  canvas.height = SHARE_HEIGHT;
+  canvas.height = options?.portrait ? 2880 : SHARE_HEIGHT;
   const ctx = canvas.getContext("2d");
   if (!ctx) throw new Error("无法创建画布");
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = "high";
   ctx.fillStyle = "#0b1018";
-  ctx.fillRect(0, 0, SHARE_WIDTH, SHARE_HEIGHT);
+  ctx.fillRect(0, 0, SHARE_WIDTH, canvas.height);
   ctx.drawImage(mapImage, 0, 0, SHARE_WIDTH, MAP_HEIGHT);
-  paintChrome(ctx, stats);
+  paintChrome(ctx, stats, options);
+  if (options?.portrait) {
+    ctx.textAlign = "left";
+    ctx.fillStyle = "#82c9c2";
+    ctx.font = `600 60px ${FONT}`;
+    ctx.fillText("旅途回顾", 100, 2080);
+    ctx.font = `500 48px ${FONT}`;
+    ctx.fillStyle = "#ece7dc";
+    options.highlights.forEach((line, i) => ctx.fillText(line, 100, 2230 + i * 130, 1950));
+  }
 
   const blob = await new Promise<Blob>((resolve, reject) => {
     canvas.toBlob((result) => {

@@ -11,6 +11,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::load_archive,
             commands::save_archive,
+            commands::archive_info,
+            commands::read_history,
             commands::backup_archive,
             commands::write_text_file,
             commands::write_binary_file,

@@ -29,14 +29,7 @@ export const SEAT_CLASSES = [
 
 export type SeatClass = (typeof SEAT_CLASSES)[number];
 
-export const TRIP_SOURCES = [
-  "ocr",
-  "12306-screenshot",
-  "12306",
-  "manual",
-  "json-import",
-  "demo",
-] as const;
+export const TRIP_SOURCES = ["ocr", "12306-screenshot", "12306", "manual", "json-import", "demo"] as const;
 
 export type TripSource = (typeof TRIP_SOURCES)[number];
 
@@ -50,7 +43,9 @@ export type Station = {
   lat?: number;
 };
 
+export type TripStatus = "planned" | "completed" | "cancelled";
 export type Trip = {
+  status?: TripStatus;
   id: string;
   date: string;
   trainNo: string;
@@ -64,9 +59,11 @@ export type Trip = {
   seatClass?: string;
   /** 实付票价，单位元；未填则不计入总览合计。 */
   ticketPrice?: number;
-  /** 用户手填的实际里程；为空时统计层按大圆距离估算。 */
+  /** 用户手填的实际里程；未填时保留为空。 */
   distanceKm?: number;
   notes?: string;
+  tags?: string;
+  journey?: string;
   source: TripSource;
   fingerprint: string;
 };
@@ -85,11 +82,12 @@ export type TripDraft = {
   duplicateOf?: string;
 };
 
-export const ARCHIVE_VERSION = 4;
+export const ARCHIVE_VERSION = 5;
 
 export type Archive = {
   version: typeof ARCHIVE_VERSION;
   trips: Trip[];
+  trash?: Trip[];
   customStations: Station[];
 };
 

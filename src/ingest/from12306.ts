@@ -1,6 +1,6 @@
 import { dateDayOffset, isValidDate } from "../domain/tripValidation";
-import { categoryFromTrainNo, findDuplicate, normalizeTrainNo, tripFingerprint } from "../domain/fingerprint";
-import { tripNeedsFill } from "../domain/tripFill";
+import { categoryFromTrainNo, normalizeTrainNo, tripFingerprint } from "../domain/fingerprint";
+import { tripNeedsFill, fillMissingTripFields } from "../domain/tripFill";
 import { parseTicketPrice } from "../domain/price";
 import { SEAT_CLASSES, type Station, type Trip, type TripDraft } from "../domain/types";
 import { lookupStation } from "./matchStation";
@@ -25,7 +25,7 @@ export type Rail12306Ticket = {
   passengerName?: string;
 };
 
-const SKIP_STATUS = /退票|取消|已改签/;
+const SKIP_STATUS = /退票|取消|已改签|未支付|待支付|未付款|待付款|未完成/;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -111,11 +111,12 @@ export function normalize12306Ticket(raw: unknown): Rail12306Ticket | undefined 
 
   const startTime = text(raw.start_time, raw.startTime, train.start_time, train.startTime);
   const arriveTime = text(raw.arrive_time, raw.arriveTime, train.arrive_time, train.arriveTime);
-  const date = parse12306Date(raw.train_date) ??
-      parse12306Date(raw.start_train_date_page) ??
-      parse12306Date(raw.train_date_local) ??
-      parse12306Date(raw.start_date) ??
-      parse12306Date(startTime);
+  const date =
+    parse12306Date(raw.train_date) ??
+    parse12306Date(raw.start_train_date_page) ??
+    parse12306Date(raw.train_date_local) ??
+    parse12306Date(raw.start_date) ??
+    parse12306Date(startTime);
   return {
     trainNo: trainNo ? normalizeTrainNo(trainNo) : undefined,
     date,
@@ -125,7 +126,10 @@ export function normalize12306Ticket(raw: unknown): Rail12306Ticket | undefined 
     toTelecode: text(raw.to_station_telecode, train.to_station_telecode),
     departureTime: parse12306Clock(startTime),
     arrivalTime: parse12306Clock(arriveTime),
-    arrivalDayOffset: dateDayOffset(date, parse12306Date(raw.arrive_date) ?? parse12306Date(raw.arrival_date) ?? parse12306Date(arriveTime)),
+    arrivalDayOffset: dateDayOffset(
+      date,
+      parse12306Date(raw.arrive_date) ?? parse12306Date(raw.arrival_date) ?? parse12306Date(arriveTime),
+    ),
     seatClass: matchSeat(text(raw.seat_type_name, raw.seat_type_code)),
     coachNo: text(raw.coach_no, raw.coachNo, raw.coach_name),
     seatNo: text(raw.seat_name, raw.seat_no),
@@ -138,12 +142,7 @@ export function normalize12306Ticket(raw: unknown): Rail12306Ticket | undefined 
       raw.passengerName,
     ),
     ticketPrice: parseTicketPrice(
-      firstPrice(
-        raw.str_ticket_price_page,
-        raw.ticket_price_page,
-        raw.ticket_price,
-        raw.ticketPrice,
-      ),
+      firstPrice(raw.str_ticket_price_page, raw.ticket_price_page, raw.ticket_price, raw.ticketPrice),
     ),
   };
 }
@@ -186,7 +185,10 @@ export function draftsFrom12306(
   /** 只收这位乘车人的车票；同一订单里其他乘车人的票会被略过。 */
   passengerName?: string,
 ): From12306Result {
-  const seen = new Set<string>();
+  const indexed = new Map(existing.map((t) => [t.fingerprint, t]));
+  const active = new Map<string, Rail12306Ticket>();
+  const cancelled = new Map<string, Trip>();
+  const incomplete: Rail12306Ticket[] = [];
   const drafts: TripDraft[] = [];
   const passengers: string[] = [];
   const wanted = nameKey(passengerName);
@@ -195,7 +197,7 @@ export function draftsFrom12306(
 
   for (const raw of rawTickets) {
     const ticket = normalize12306Ticket(raw);
-    if (!ticket || !isActiveTicket(ticket)) continue;
+    if (!ticket) continue;
     if (ticket.passengerName && !passengers.includes(ticket.passengerName)) {
       passengers.push(ticket.passengerName);
     }
@@ -205,20 +207,54 @@ export function draftsFrom12306(
     }
     const from = resolveStation(ticket.fromName, ticket.fromTelecode, stations);
     const to = resolveStation(ticket.toName, ticket.toTelecode, stations);
-    const fromId = from?.id;
-    const toId = to?.id;
-    const fingerprint = fromId && toId ? draftKey(ticket, fromId, toId) : undefined;
-    let existingTrip: Trip | undefined;
-    if (fingerprint) {
-      if (seen.has(fingerprint)) continue;
-      seen.add(fingerprint);
-      existingTrip = findDuplicate({ fingerprint }, existing);
-      if (existingTrip && !tripNeedsFill(existingTrip, ticket)) {
-        skippedExisting += 1;
-        continue;
-      }
+    const key = from && to ? draftKey(ticket, from.id, to.id) : undefined;
+    if (!isActiveTicket(ticket)) {
+      const old = key ? indexed.get(key) : undefined;
+      if (
+        key &&
+        old &&
+        old.status !== "cancelled" &&
+        old.source === "12306" &&
+        ticket.sequenceNo &&
+        old.notes === "12306 " + ticket.sequenceNo &&
+        /已退票|已取消|已改签/.test(ticket.status ?? "")
+      )
+        cancelled.set(key, old);
+      continue;
     }
+    if (!key) {
+      incomplete.push(ticket);
+      continue;
+    }
+    const prior = active.get(key);
+    active.set(key, prior ? (fillMissingTripFields(prior, ticket) ?? prior) : ticket);
+  }
 
+  for (const [key, old] of cancelled) {
+    if (active.has(key)) continue;
+    const from = stations.find((s) => s.id === old.fromStationId);
+    const to = stations.find((s) => s.id === old.toStationId);
+    drafts.push({
+      id: crypto.randomUUID(),
+      duplicateOf: old.id,
+      selected: false,
+      confidence: 1,
+      needsReview: true,
+      rawText: "12306 已退改，勾选后会将原行程标为已取消。",
+      parsed: { ...old, status: "cancelled", fromName: from?.name, toName: to?.name },
+    });
+  }
+  for (const ticket of [...active.values(), ...incomplete]) {
+    const from = resolveStation(ticket.fromName, ticket.fromTelecode, stations);
+    const to = resolveStation(ticket.toName, ticket.toTelecode, stations);
+    const fromId = from?.id,
+      toId = to?.id;
+    const key = fromId && toId ? draftKey(ticket, fromId, toId) : undefined;
+    const existingTrip = key ? indexed.get(key) : undefined;
+    if (existingTrip && !tripNeedsFill(existingTrip, ticket)) {
+      skippedExisting++;
+      continue;
+    }
     const needsReview = !ticket.date || !ticket.trainNo || !from || !to;
     const details = [
       ticket.sequenceNo ? `订单 ${ticket.sequenceNo}` : "12306 订单",

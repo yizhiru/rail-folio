@@ -1,20 +1,18 @@
 import { useEffect, useMemo, useState } from "react";
 import type { Station, Trip } from "../../domain/types";
-import {
-  analyzeYear,
-  listYears,
-  type YearView,
-} from "../../stats/analyze";
+import { analyzeYear, listYears, type YearView } from "../../stats/analyze";
 import { EChart } from "../charts/EChart";
 import type { EChartsOption } from "../charts/echarts";
 import { DurationValue } from "../DurationValue";
 import { TripMap } from "../map/TripMap";
-import { useMapGranularity } from "../map/useMapGranularity";
-
+import { useExplorer } from "../map/useExplorer";
+import { ShareCardDialog } from "../overview/ShareCardDialog";
+import type { TripScope } from "../trips/TripsPage";
+import { recap } from "../../stats/recap";
 type Props = {
   trips: Trip[];
   stations: Station[];
-  onLoadDemo: () => void;
+  browse: (scope: TripScope) => void;
 };
 
 function escapeHtml(value: string): string {
@@ -78,10 +76,10 @@ function yearCharts(view: YearView) {
   return { monthOption, cityOption };
 }
 
-export function AnalyzePage({ trips, stations, onLoadDemo }: Props) {
+export function AnalyzePage({ trips, stations, browse }: Props) {
   const years = useMemo(() => listYears(trips, stations), [trips, stations]);
   const [year, setYear] = useState(years[0] ?? "");
-  const [granularity, setGranularity] = useMapGranularity();
+  const explorer = useExplorer(stations);
   const yearTrips = useMemo(
     () => (year ? trips.filter((trip) => trip.date.slice(0, 4) === year) : []),
     [trips, year],
@@ -100,31 +98,36 @@ export function AnalyzePage({ trips, stations, onLoadDemo }: Props) {
     if (!years.includes(year)) setYear(years[0]);
   }, [years, year]);
 
-  if (trips.length === 0) {
-    return (
-      <section className="page">
-        <div className="card empty">
-          <p>还没有乘车记录。可以从票面图片导入，或先载入示例数据看看分析。</p>
-          <button className="btn" type="button" onClick={onLoadDemo}>
-            载入示例数据
-          </button>
-        </div>
-      </section>
-    );
-  }
-
+  const summary = useMemo(() => recap(yearTrips, stations, trips, year), [yearTrips, stations, trips, year]);
   const slice = yearView?.slice;
 
   return (
     <section className="page">
       <div className="toolbar">
-        <select value={year} onChange={(event) => setYear(event.target.value)} aria-label="年份">
+        <select
+          value={year}
+          onChange={(event) => {
+            explorer.map.select(null);
+            setYear(event.target.value);
+          }}
+          aria-label="年份"
+        >
           {years.map((item) => (
             <option key={item} value={item}>
               {item}年
             </option>
           ))}
         </select>
+        <span className="muted">{summary.change}</span>
+        {yearTrips.length > 0 && (
+          <ShareCardDialog
+            key={year}
+            trips={trips}
+            stations={stations}
+            granularity={explorer.map.granularity}
+            year={year}
+          />
+        )}
       </div>
 
       {slice ? (
@@ -139,13 +142,18 @@ export function AnalyzePage({ trips, stations, onLoadDemo }: Props) {
           </article>
           <article className="card">
             <div className="label">乘车时长</div>
-            <DurationValue minutes={slice.totalMinutes > 0 ? slice.totalMinutes : null} />
+            <DurationValue minutes={slice.timedTripCount > 0 ? slice.totalMinutes : null} />
+            <div className="hint">
+              已统计 {slice.timedTripCount} / {slice.tripCount} 程
+            </div>
           </article>
           <article className="card">
             <div className="label">总花费</div>
             <div className="value value-compact">{slice.ticketPriceLabel}</div>
             {slice.pricedTripCount > 0 && slice.pricedTripCount < slice.tripCount ? (
-              <div className="hint">已填 {slice.pricedTripCount} 条</div>
+              <div className="hint">
+                已统计 {slice.pricedTripCount} / {slice.tripCount} 程
+              </div>
             ) : null}
           </article>
           <article className="card">
@@ -159,18 +167,42 @@ export function AnalyzePage({ trips, stations, onLoadDemo }: Props) {
         </div>
       ) : null}
 
-      {year ? (
+      {!!yearTrips.length && (
+        <div className="recap">
+          <div>
+            <small>第一程</small>
+            {summary.first}
+          </div>
+          {yearTrips.length > 1 && (
+            <div>
+              <small>最近一程</small>
+              {summary.last}
+            </div>
+          )}
+          <div>
+            <small>最忙月份</small>
+            {summary.busiest}
+          </div>
+          <div>
+            <small>跨夜行程</small>
+            {summary.nights} 程
+          </div>
+          {yearTrips.length > 1 && (
+            <div>
+              <small>常坐线路</small>
+              {summary.route}
+            </div>
+          )}
+        </div>
+      )}
+      {yearTrips.length ? (
         <div className="card map-wrap">
-          <TripMap
-            trips={yearTrips}
-            stations={stations}
-            granularity={granularity}
-            onGranularityChange={setGranularity}
-          />
+          <TripMap trips={yearTrips} stations={stations} {...explorer.map} browse={browse} />
         </div>
       ) : null}
 
-      {charts ? (
+      {!yearTrips.length && <span className="muted">本年没有出发行程，新增足迹来自上一年出发的跨年行程。</span>}
+      {charts && yearTrips.length > 0 ? (
         <div className="grid-stats">
           <article className="card">
             <div className="label">月度出行</div>
@@ -185,7 +217,7 @@ export function AnalyzePage({ trips, stations, onLoadDemo }: Props) {
             {yearView && yearView.topCities.length === 0 ? (
               <div className="muted">这一年还没有行程</div>
             ) : (
-              <EChart option={charts.cityOption} className="chart-wrap" />
+              <EChart option={charts.cityOption} onPick={explorer.city} className="chart-wrap" />
             )}
           </article>
         </div>

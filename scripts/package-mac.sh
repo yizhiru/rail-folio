@@ -8,6 +8,7 @@
 #   bash scripts/package-mac.sh universal-apple-darwin
 #   bash scripts/package-mac.sh aarch64-apple-darwin
 set -euo pipefail
+source "$(dirname "$0")/macos-sdk.sh"
 
 cd "$(dirname "$0")/.."
 

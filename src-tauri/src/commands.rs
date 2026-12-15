@@ -18,7 +18,7 @@ fn archive_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
 }
 
 /// 先写临时文件并落盘，再 rename 覆盖，保证任何时刻磁盘上都有一份完整的文件。
-fn write_atomic(path: &Path, contents: &str) -> Result<(), String> {
+fn write_atomic(path: &Path, contents: impl AsRef<[u8]>) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
@@ -36,7 +36,7 @@ fn write_atomic(path: &Path, contents: &str) -> Result<(), String> {
             .create_new(true)
             .open(&tmp)?;
         created = true;
-        file.write_all(contents.as_bytes())?;
+        file.write_all(contents.as_ref())?;
         file.sync_all()?;
         fs::rename(&tmp, path)
     })();
@@ -49,65 +49,189 @@ fn write_atomic(path: &Path, contents: &str) -> Result<(), String> {
 #[tauri::command]
 pub async fn load_archive(app: tauri::AppHandle) -> Result<String, String> {
     let path = archive_path(&app)?;
-    if !path.exists() {
+    if !path.try_exists().map_err(|e| e.to_string())? {
         return Ok(String::new());
     }
     fs::read_to_string(path).map_err(|e| e.to_string())
 }
 
-#[tauri::command]
-pub async fn save_archive(app: tauri::AppHandle, json: String) -> Result<(), String> {
-    let path = archive_path(&app)?;
-    write_atomic(&path, &json)
+const HISTORY_LIMIT: usize = 14;
+
+fn is_day(day: &str) -> bool {
+    day.len() == 10
+        && day.bytes().enumerate().all(|(i, b)| {
+            if i == 4 || i == 7 {
+                b == b'-'
+            } else {
+                b.is_ascii_digit()
+            }
+        })
 }
 
-/// 档案损坏时把原文件改名保留，返回备份路径；前端随后从空档案开始。
+fn is_history_file(name: &str) -> bool {
+    let Some(stem) = name.strip_suffix(".json") else {
+        return false;
+    };
+    stem.strip_prefix("daily-").is_some_and(is_day)
+        || stem
+            .strip_prefix("restore-")
+            .is_some_and(|s| s.len() == 13 && s.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn history_files(dir: &Path) -> Result<Vec<String>, String> {
+    if !dir.try_exists().map_err(|e| e.to_string())? {
+        return Ok(vec![]);
+    }
+    let mut names = Vec::new();
+    for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if entry.file_type().map_err(|e| e.to_string())?.is_file() && is_history_file(&name) {
+            names.push(name);
+        }
+    }
+    names.sort_by_cached_key(|n| {
+        std::cmp::Reverse(fs::metadata(dir.join(n)).and_then(|m| m.modified()).ok())
+    });
+    Ok(names)
+}
+
+fn save_with_history(path: &Path, json: &str, day: &str, restore: bool) -> Result<(), String> {
+    if !is_day(day) {
+        return Err("无效备份日期".into());
+    }
+    let dir = path.with_file_name("history");
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    let file = dir.join(if restore {
+        format!("restore-{stamp}.json")
+    } else {
+        format!("daily-{day}.json")
+    });
+    if path.try_exists().map_err(|e| e.to_string())? {
+        if file.try_exists().map_err(|e| e.to_string())? {
+            if restore || !file.is_file() {
+                return Err("备份路径冲突，未修改原档案".into());
+            }
+            return write_atomic(path, json);
+        }
+        let raw = fs::read_to_string(path).map_err(|e| e.to_string())?;
+        write_atomic(&file, &raw)?;
+        for old in history_files(&dir)?.iter().skip(HISTORY_LIMIT) {
+            let _ = fs::remove_file(dir.join(old));
+        }
+    }
+    write_atomic(path, json)
+}
+
+#[tauri::command]
+pub async fn save_archive(
+    app: tauri::AppHandle,
+    json: String,
+    day: String,
+    restore: bool,
+) -> Result<(), String> {
+    let path = archive_path(&app)?;
+    tauri::async_runtime::spawn_blocking(move || save_with_history(&path, &json, &day, restore))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn archive_info(app: tauri::AppHandle) -> Result<(String, Vec<String>), String> {
+    let path = archive_path(&app)?;
+    Ok((
+        path.to_string_lossy().into_owned(),
+        history_files(&path.with_file_name("history"))?,
+    ))
+}
+
+#[tauri::command]
+pub async fn read_history(app: tauri::AppHandle, name: String) -> Result<String, String> {
+    let dir = archive_path(&app)?.with_file_name("history");
+    if !history_files(&dir)?.contains(&name) {
+        return Err("找不到备份".into());
+    }
+    fs::read_to_string(dir.join(name)).map_err(|e| e.to_string())
+}
+
+/// 迁移或读取失败时，保留原件并复制独立备份。
 #[tauri::command]
 pub async fn backup_archive(
     app: tauri::AppHandle,
-    preserve: Option<bool>,
+    corrupt: Option<bool>,
 ) -> Result<String, String> {
     let path = archive_path(&app)?;
-    if !path.exists() {
+    if !path.try_exists().map_err(|e| e.to_string())? {
         return Ok(String::new());
     }
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let kind = if preserve.unwrap_or(false) {
-        "before-migration"
-    } else {
+    let kind = if corrupt.unwrap_or(false) {
         "corrupt"
+    } else {
+        "before-migration"
     };
     let backup = path.with_file_name(format!("trips.{kind}-{stamp}.json"));
-    if preserve.unwrap_or(false) {
-        let mut source = fs::File::open(&path).map_err(|e| e.to_string())?;
-        let mut dest = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&backup)
-            .map_err(|e| e.to_string())?;
-        std::io::copy(&mut source, &mut dest).map_err(|e| e.to_string())?;
-        dest.sync_all().map_err(|e| e.to_string())?;
-    } else {
-        fs::rename(&path, &backup).map_err(|e| e.to_string())?;
-    }
+    let mut source = fs::File::open(&path).map_err(|e| e.to_string())?;
+    let mut dest = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&backup)
+        .map_err(|e| e.to_string())?;
+    std::io::copy(&mut source, &mut dest).map_err(|e| e.to_string())?;
+    dest.sync_all().map_err(|e| e.to_string())?;
     Ok(backup.to_string_lossy().into_owned())
 }
 
+fn check_export_path(archive: &Path, dest: &Path) -> Result<(), String> {
+    // 即使档案已损坏，另存备份也不能绕过档案的写入保护。
+    let Some(dir) = archive.parent() else {
+        return Err("无法读取档案路径".into());
+    };
+    if !dir.try_exists().map_err(|e| e.to_string())? {
+        return Ok(());
+    }
+    let dir = dir.canonicalize().map_err(|e| e.to_string())?;
+    let parent = dest
+        .parent()
+        .ok_or("无效导出目录")?
+        .canonicalize()
+        .map_err(|e| e.to_string())?;
+    if parent == dir
+        && dest
+            .file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case(ARCHIVE_FILE))
+        || parent.starts_with(dir.join("history"))
+    {
+        return Err("请选择其他位置，避免覆盖本机档案或历史备份".into());
+    }
+    Ok(())
+}
+
 #[tauri::command]
-pub async fn write_text_file(path: String, contents: String) -> Result<(), String> {
+pub async fn write_text_file(
+    app: tauri::AppHandle,
+    path: String,
+    contents: String,
+) -> Result<(), String> {
+    check_export_path(&archive_path(&app)?, Path::new(&path))?;
     write_atomic(Path::new(&path), &contents)
 }
 
 #[tauri::command]
-pub async fn write_binary_file(path: String, contents: Vec<u8>) -> Result<(), String> {
+pub async fn write_binary_file(
+    app: tauri::AppHandle,
+    path: String,
+    contents: Vec<u8>,
+) -> Result<(), String> {
     let dest = Path::new(&path);
-    if let Some(parent) = dest.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    fs::write(dest, contents).map_err(|e| e.to_string())
+    check_export_path(&archive_path(&app)?, dest)?;
+    write_atomic(dest, &contents)
 }
 
 #[tauri::command]
@@ -188,6 +312,46 @@ mod tests {
         write_atomic(&path, "new complete archive").unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "new complete archive");
         assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn daily_snapshot_rolls_over_and_restore_keeps_previous_version() {
+        let dir = TempDir::new();
+        let path = dir.0.join("trips.json");
+        let history = dir.0.join("history");
+        write_atomic(&path, "first").unwrap();
+        save_with_history(&path, "second", "2026-01-01", false).unwrap();
+        save_with_history(&path, "third", "2026-01-01", false).unwrap();
+        assert_eq!(
+            fs::read_to_string(history.join("daily-2026-01-01.json")).unwrap(),
+            "first"
+        );
+        save_with_history(&path, "restored", "2026-01-01", true).unwrap();
+        let backups = history_files(&history).unwrap();
+        assert_eq!(backups.len(), 2);
+        let before = backups.iter().find(|n| n.starts_with("restore-")).unwrap();
+        assert_eq!(fs::read_to_string(history.join(before)).unwrap(), "third");
+        for day in 2..20 {
+            save_with_history(&path, "next", &format!("2026-01-{day:02}"), false).unwrap();
+        }
+        assert_eq!(history_files(&history).unwrap().len(), HISTORY_LIMIT);
+    }
+
+    #[test]
+    fn failed_snapshot_keeps_original_and_exports_cannot_overwrite_it() {
+        let dir = TempDir::new();
+        let path = dir.0.join("trips.json");
+        write_atomic(&path, "original").unwrap();
+        let history = dir.0.join("history");
+        let daily = history.join("daily-2026-01-01.json");
+        fs::create_dir_all(&daily).unwrap();
+        assert!(save_with_history(&path, "bad", "2026-01-01", false).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "original");
+        assert!(check_export_path(&path, &path).is_err());
+        assert!(check_export_path(&path, &daily).is_err());
+        assert!(check_export_path(&path, &dir.0.join("personal.json")).is_ok());
+        assert!(!is_history_file("restore-1.json"));
+        assert!(!is_history_file("daily-2026.json"));
     }
 
     #[test]

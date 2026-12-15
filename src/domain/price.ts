@@ -17,7 +17,7 @@ export function parseTicketPrice(value: unknown): number | undefined {
   if (typeof value !== "string") return undefined;
   const trimmed = value.trim();
   if (!trimmed) return undefined;
-  const match = /(?:¥|￥)?\s*(\d{1,6}(?:\.\d{1,2})?)\s*元?/.exec(trimmed);
+  const match = /^(?:¥|￥)?\s*(\d{1,6}(?:\.\d{1,2})?)\s*元?$/.exec(trimmed);
   return priceFromMatch(match?.[1]);
 }
 

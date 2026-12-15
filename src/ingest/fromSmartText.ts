@@ -1,5 +1,5 @@
-import { findDuplicate, tripFingerprint } from "../domain/fingerprint";
-import { annotateDuplicateDraft, tripNeedsFill } from "../domain/tripFill";
+import { tripFingerprint } from "../domain/fingerprint";
+import { annotateDuplicateDraft, tripNeedsFill, fillMissingTripFields } from "../domain/tripFill";
 import type { Station, Trip, TripDraft, TripInput } from "../domain/types";
 import { findTrainNoMatches, parseTicketText } from "./parseTicket";
 
@@ -23,13 +23,15 @@ function fallbackNumericTrain(text: string): string | undefined {
 function splitAtTrainNumbers(text: string): string[] {
   const hits = findTrainNoMatches(text);
   if (hits.length < 2) return [text.trim()].filter(Boolean);
-  return hits.map((hit, index) => {
-    const end = hits[index + 1]?.index ?? text.length;
-    const body = text.slice(hit.index, end).trim();
-    if (index > 0) return body;
-    const prefix = text.slice(0, hit.index).trim();
-    return [prefix, body].filter(Boolean).join(" ");
-  }).filter(Boolean);
+  return hits
+    .map((hit, index) => {
+      const end = hits[index + 1]?.index ?? text.length;
+      const body = text.slice(hit.index, end).trim();
+      if (index > 0) return body;
+      const prefix = text.slice(0, hit.index).trim();
+      return [prefix, body].filter(Boolean).join(" ");
+    })
+    .filter(Boolean);
 }
 
 /** 把粘贴文本拆成「一条行程一段」。一行一条优先；否则按车次切开；再否则整段当一条。 */
@@ -61,13 +63,9 @@ export function splitSmartTripText(text: string): string[] {
 }
 
 /** 把用户粘贴的多条行程收成导入草稿，站名用中文即可。 */
-export function draftsFromSmartText(
-  text: string,
-  stations: Station[],
-  existing: Trip[] = [],
-): TripDraft[] {
+export function draftsFromSmartText(text: string, stations: Station[], existing: Trip[] = []): TripDraft[] {
   const drafts: TripDraft[] = [];
-  const seen = new Set<string>();
+  const seen = new Map<string, TripDraft>();
 
   for (const chunk of splitSmartTripText(text)) {
     const draft = parseTicketText(chunk, stations, "manual");
@@ -80,73 +78,100 @@ export function draftsFromSmartText(
         draft.confidence = draft.needsReview ? 0.45 : 0.78;
       }
     }
-    const empty =
-      !draft.parsed.date &&
-      !draft.parsed.trainNo &&
-      !draft.parsed.fromName &&
-      !draft.parsed.toName;
+    const empty = !draft.parsed.date && !draft.parsed.trainNo && !draft.parsed.fromName && !draft.parsed.toName;
     if (empty) continue;
 
     const { date, trainNo, fromStationId, toStationId } = draft.parsed;
     if (date && trainNo && fromStationId && toStationId) {
       const key = tripFingerprint(date, trainNo, fromStationId, toStationId);
-      if (seen.has(key)) continue;
-      seen.add(key);
+      const first = seen.get(key);
+      if (first) {
+        first.parsed = fillMissingTripFields(first.parsed, draft.parsed) ?? first.parsed;
+        continue;
+      }
+      seen.set(key, draft);
     }
-    drafts.push(annotateDuplicateDraft(draft, existing));
+    drafts.push(draft);
   }
 
-  return drafts;
+  const lookup = new Map(existing.map((t) => [t.fingerprint, t]));
+  return drafts.map((d) => annotateDuplicateDraft(d, lookup));
 }
 
 export function tripInputsFromDrafts(
   drafts: TripDraft[],
   ensureStation: (name: string) => Station,
   existing: Trip[],
-): { inputs: TripInput[]; importedIds: string[]; skippedDup: number; skippedIncomplete: number } {
+) {
   let skippedDup = 0;
   let skippedIncomplete = 0;
   const inputs: TripInput[] = [];
   const importedIds: string[] = [];
-  const seen = new Set<string>();
-
-  for (const draft of drafts.filter((item) => item.selected)) {
-    const fromName = draft.parsed.fromName?.trim();
-    const toName = draft.parsed.toName?.trim();
-    const date = draft.parsed.date?.trim();
-    const trainNo = draft.parsed.trainNo?.trim();
-    if (!date || !trainNo || !fromName || !toName) {
-      skippedIncomplete += 1;
+  const groups = new Map<string, { row: TripInput; ids: string[] }>();
+  const lookup = new Map(existing.map((t) => [t.fingerprint, t]));
+  let supplements = 0;
+  let cancellations = 0;
+  const unchangedIds: string[] = [];
+  for (const { selected, id, parsed: p } of drafts) {
+    if (!selected) continue;
+    const from = p.fromName?.trim(),
+      to = p.toName?.trim(),
+      date = p.date?.trim(),
+      trainNo = p.trainNo?.trim();
+    if (!from || !to || !date || !trainNo) {
+      skippedIncomplete++;
       continue;
     }
-    const from = ensureStation(fromName);
-    const to = ensureStation(toName);
-    const fingerprint = tripFingerprint(date, trainNo, from.id, to.id);
-    if (seen.has(fingerprint)) {
-      skippedDup += 1;
+    if (p.id && p.source === "12306" && p.status === "cancelled") {
+      const old = lookup.get(tripFingerprint(date, trainNo, p.fromStationId!, p.toStationId!));
+      if (
+        !old ||
+        old.id !== p.id ||
+        old.notes !== p.notes ||
+        old.source !== "12306" ||
+        old.status === "cancelled"
+      ) {
+        skippedIncomplete++;
+        continue;
+      }
+      inputs.push({ ...old, status: "cancelled" });
+      importedIds.push(id);
+      cancellations++;
       continue;
     }
-    const existingTrip = findDuplicate({ fingerprint }, existing);
-    if (existingTrip && !tripNeedsFill(existingTrip, draft.parsed)) {
-      skippedDup += 1;
-      continue;
-    }
-    seen.add(fingerprint);
-    importedIds.push(draft.id);
-    inputs.push({
+    const row: TripInput = {
       date,
       trainNo,
-      fromStationId: from.id,
-      toStationId: to.id,
-      departureTime: draft.parsed.departureTime,
-      arrivalTime: draft.parsed.arrivalTime,
-      arrivalDayOffset: draft.parsed.arrivalDayOffset,
-      seatClass: draft.parsed.seatClass,
-      ticketPrice: draft.parsed.ticketPrice,
-      notes: draft.parsed.notes,
-      source: "manual",
-    });
+      fromStationId: ensureStation(from).id,
+      toStationId: ensureStation(to).id,
+      departureTime: p.departureTime || undefined,
+      arrivalTime: p.arrivalTime || undefined,
+      arrivalDayOffset: p.arrivalDayOffset,
+      ticketPrice: p.ticketPrice,
+      seatClass: p.seatClass || undefined,
+      notes: p.notes,
+      distanceKm: p.distanceKm,
+      status: p.status,
+      source: p.source ?? "manual",
+    };
+    const key = tripFingerprint(date, trainNo, row.fromStationId, row.toStationId);
+    const group = groups.get(key);
+    if (group) {
+      group.row = fillMissingTripFields(group.row, row) ?? group.row;
+      group.ids.push(id);
+      skippedDup++;
+    } else groups.set(key, { row, ids: [id] });
   }
-
-  return { inputs, importedIds, skippedDup, skippedIncomplete };
+  for (const [key, { row, ids }] of groups) {
+    const old = lookup.get(key);
+    if (old && !tripNeedsFill(old, row)) {
+      skippedDup++;
+      unchangedIds.push(...ids);
+      continue;
+    }
+    if (old) supplements++;
+    inputs.push(row);
+    importedIds.push(...ids);
+  }
+  return { inputs, importedIds, skippedDup, skippedIncomplete, unchangedIds, supplements, cancellations };
 }

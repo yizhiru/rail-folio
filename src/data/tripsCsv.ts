@@ -1,3 +1,4 @@
+import { STATUS, parseStatus } from "../domain/status";
 import { allStations } from "../assets/stations";
 import { ensureStation, lookupStation } from "../ingest/matchStation";
 import { compareTripsRecentFirst } from "../domain/sortTrips";
@@ -22,7 +23,7 @@ export const CSV_COLUMNS = [
   "备注",
 ] as const;
 
-type Column = (typeof CSV_COLUMNS)[number];
+type Column = (typeof CSV_COLUMNS)[number] | "状态" | "标签" | "旅行";
 
 /** 带 BOM 的 UTF-8，Excel 直接双击打开不会乱码。 */
 const BOM = "\uFEFF";
@@ -41,21 +42,32 @@ function stationName(id: string, byId: Map<string, Station>): string {
 export function exportArchiveCsv(archive: Archive): string {
   const byId = new Map(allStations(archive).map((station) => [station.id, station]));
   // 与行程页同一个顺序：日期新的在前，同一天晚出发的在前。
-  const rows = [...archive.trips].sort(compareTripsRecentFirst).map((trip): Record<Column, string | number | undefined> => ({
-    日期: trip.date,
-    车次: trip.trainNo,
-    出发站: stationName(trip.fromStationId, byId),
-    到达站: stationName(trip.toStationId, byId),
-    出发时间: trip.departureTime,
-    到达时间: trip.arrivalTime || trip.arrivalDayOffset != null ? `${trip.arrivalTime ?? ""}${trip.arrivalDayOffset != null ? ` (+${trip.arrivalDayOffset}天)` : ""}` : undefined,
-    席别: trip.seatClass,
-    票价: trip.ticketPrice,
-    里程: trip.distanceKm,
-    备注: trip.notes,
-  }));
+  const rows = [...archive.trips]
+    .sort(compareTripsRecentFirst)
+    .map((trip): Record<Column, string | number | undefined> => ({
+      标签: trip.tags,
+      旅行: trip.journey,
+      状态: trip.status ? STATUS[trip.status] : undefined,
+      日期: trip.date,
+      车次: trip.trainNo,
+      出发站: stationName(trip.fromStationId, byId),
+      到达站: stationName(trip.toStationId, byId),
+      出发时间: trip.departureTime,
+      到达时间:
+        trip.arrivalTime || trip.arrivalDayOffset != null
+          ? `${trip.arrivalTime ?? ""}${trip.arrivalDayOffset != null ? ` (+${trip.arrivalDayOffset}天)` : ""}`
+          : undefined,
+      席别: trip.seatClass,
+      票价: trip.ticketPrice,
+      里程: trip.distanceKm,
+      备注: trip.notes,
+    }));
+  const columns: Column[] = [...CSV_COLUMNS];
+  if (archive.trips.some((t) => t.status)) columns.push("状态");
+  if (archive.trips.some((t) => t.tags || t.journey)) columns.push("标签", "旅行");
   const lines = [
-    CSV_COLUMNS.join(","),
-    ...rows.map((row) => CSV_COLUMNS.map((column) => csvField(row[column])).join(",")),
+    columns.join(","),
+    ...rows.map((row) => columns.map((column) => csvField(row[column])).join(",")),
   ];
   return BOM + lines.join("\r\n") + "\r\n";
 }
@@ -101,6 +113,7 @@ export function parseCsvRows(text: string): string[][] {
       field += ch;
     }
   }
+  if (quoted) throw new ArchiveParseError("CSV 引号未闭合");
   if (field !== "" || row.length > 0) endRow();
   return rows.filter((cells) => cells.some((cell) => cell.trim() !== ""));
 }
@@ -122,7 +135,7 @@ export function archiveFromCsv(text: string): Archive {
     if (!name) return undefined;
     const station = lookupStation(name, known) ?? ensureStation(name, known);
     if (station.id.startsWith("custom:")) customs.set(station.id, station);
-    if (!known.some((item) => item.id === station.id)) known.push(station);
+
     return station.id;
   };
 
@@ -134,6 +147,7 @@ export function archiveFromCsv(text: string): Archive {
     const arrival = /^(.*?)(?:\s*\(\+(\d+)天\))?$/.exec(cell("到达时间"));
     const trip = sanitizeTrip(
       {
+        status: parseStatus(cell("状态")),
         date: cell("日期"),
         trainNo: cell("车次"),
         fromStationId: resolve(cell("出发站")),
@@ -145,19 +159,25 @@ export function archiveFromCsv(text: string): Archive {
         ticketPrice: cell("票价"),
         distanceKm: cell("里程") ? distance : undefined,
         notes: cell("备注"),
+        tags: cell("标签"),
+        journey: cell("旅行"),
         source: "json-import",
       },
       "json-import",
     );
-    if (trip) trips.push(trip);
+    if (trip && (!cell("里程") || trip.distanceKm != null) && (!cell("票价") || trip.ticketPrice != null))
+      trips.push(trip);
     else invalidRows.push(rowIndex + 2);
   }
-  if (invalidRows.length) throw new ArchiveParseError(`${invalidRows.length} 行记录无效（第 ${invalidRows.slice(0, 10).join("、")} 行），请检查日期、时刻和必填字段`);
+  if (invalidRows.length)
+    throw new ArchiveParseError(
+      `${invalidRows.length} 行记录无效（第 ${invalidRows.slice(0, 10).join("、")} 行），请检查日期、时刻、金额、里程、状态和必填字段`,
+    );
   return { ...emptyArchive(), trips, customStations: [...customs.values()] };
 }
 
 /** 解析要导入的文本：CSV 行程表，或旧版 JSON 档案。 */
 export function parseImportText(raw: string): Archive {
   const head = raw.replace(/^\uFEFF/, "").trimStart()[0];
-  return head === "{" || head === "[" ? parseArchiveText(raw) : archiveFromCsv(raw);
+  return head === "{" || head === "[" ? parseArchiveText(raw.trimStart()) : archiveFromCsv(raw);
 }

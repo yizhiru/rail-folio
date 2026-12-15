@@ -7,7 +7,9 @@ const FILE_NAME = "rail-folio.csv";
 
 /** 把行程导出成 CSV 表格（车站写站名，不带内部 id）。用户取消保存对话框时返回 null。 */
 export async function exportArchive(archive: Archive): Promise<string | null> {
-  const csv = exportArchiveCsv(archive);
+  const trips = archive.trips.filter((t) => t.source !== "demo");
+  if (!trips.length) return "没有可导出的个人行程";
+  const csv = exportArchiveCsv({ ...archive, trips });
   if (!isTauri()) {
     await writeTextFile(FILE_NAME, csv);
     return "已下载行程表";
