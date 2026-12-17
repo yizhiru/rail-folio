@@ -23,100 +23,49 @@ export type MapLineVisual = {
   opacity: number;
 };
 
-export type LineTier = "low" | "mid" | "high";
+// 用固定对数曲线表示单向乘坐次数，筛选或切换年份时相同次数保持相同基础样式。
+const SATURATION_COUNT = 40;
+const LOG_LIMIT = Math.log(SATURATION_COUNT);
 
-/** 中档 / 高档的次数下限；达不到的方向归入更低一档。 */
-export type LineCountBreaks = {
-  midMin: number;
-  highMin: number;
-};
-
-const LINE_BY_TIER: Record<LineTier, { width: number; opacity: number }> = {
-  low: { width: 1.25, opacity: 0.58 },
-  mid: { width: 1.5, opacity: 0.65 },
-  high: { width: 2.15, opacity: 0.86 },
-};
-
-const NO_BREAKS: LineCountBreaks = {
-  midMin: Number.POSITIVE_INFINITY,
-  highMin: Number.POSITIVE_INFINITY,
-};
-
-/**
- * 按各方向次数的分布做最多三档自然断点（Jenks）：低 / 中 / 高。
- * 同一次数总在同一档；次数种类不足三档时少分。
- */
-export function lineCountBreaks(counts: number[]): LineCountBreaks {
-  const values = counts.filter((count) => count > 0);
-  if (values.length === 0) return NO_BREAKS;
-
-  const unique = [...new Set(values)].sort((a, b) => a - b);
-  const classMaxes = naturalClassMaxes(values, Math.min(3, unique.length));
-  if (classMaxes.length <= 1) return NO_BREAKS;
-
-  const nextAfter = (max: number) => unique.find((count) => count > max) ?? Number.POSITIVE_INFINITY;
-  if (classMaxes.length === 2) {
-    return { midMin: Number.POSITIVE_INFINITY, highMin: nextAfter(classMaxes[0]) };
-  }
-  return { midMin: nextAfter(classMaxes[0]), highMin: nextAfter(classMaxes[1]) };
-}
-
-export function lineTier(count: number, breaks: LineCountBreaks): LineTier {
-  if (count >= breaks.highMin) return "high";
-  if (count >= breaks.midMin) return "mid";
-  return "low";
-}
-
-/** 当前图上各方向次数分成低 / 中 / 高，线条粗细与不透明度递增。不分车型。 */
-export function mapLineVisual(count: number, breaks: LineCountBreaks): MapLineVisual {
-  const { width, opacity } = LINE_BY_TIER[lineTier(count, breaks)];
-  return { color: MAP_LINE_COLOR, width, opacity };
-}
-
-/** 1D Jenks：返回每一档的最大值，长度 = classCount。 */
-function naturalClassMaxes(values: number[], classCount: number): number[] {
-  const data = [...values].sort((a, b) => a - b);
-  const n = data.length;
-  const k = Math.min(classCount, new Set(data).size);
-  if (k <= 0) return [];
-  if (k === 1) return [data[n - 1]];
-
-  const prefix = new Array<number>(n + 1).fill(0);
-  const prefixSq = new Array<number>(n + 1).fill(0);
-  for (let i = 0; i < n; i++) {
-    prefix[i + 1] = prefix[i] + data[i];
-    prefixSq[i + 1] = prefixSq[i] + data[i] * data[i];
-  }
-  const ssd = (from: number, to: number) => {
-    const width = to - from;
-    const sum = prefix[to] - prefix[from];
-    return prefixSq[to] - prefixSq[from] - (sum * sum) / width;
+export function mapLineVisual(count: number): MapLineVisual {
+  const strength = Math.log(Math.max(1, Math.min(count, SATURATION_COUNT))) / LOG_LIMIT;
+  return {
+    color: MAP_LINE_COLOR,
+    width: 1.1 + 3.7 * strength,
+    opacity: Math.min(0.96, 0.32 + 0.75 * strength),
   };
+}
 
-  const inf = Number.POSITIVE_INFINITY;
-  const cost = Array.from({ length: n + 1 }, () => Array<number>(k + 1).fill(inf));
-  const prev = Array.from({ length: n + 1 }, () => Array<number>(k + 1).fill(0));
-  cost[0][0] = 0;
-  for (let classes = 1; classes <= k; classes++) {
-    for (let end = classes; end <= n; end++) {
-      for (let split = classes - 1; split < end; split++) {
-        const candidate = cost[split][classes - 1] + ssd(split, end);
-        if (candidate < cost[end][classes]) {
-          cost[end][classes] = candidate;
-          prev[end][classes] = split;
-        }
-      }
+/** 图例只采样，不参与线宽计算。优先保留两端和常用刻度。 */
+export function lineLegendSamples(counts: number[]) {
+  const values = [...new Set(counts.filter((n) => n > 0).map((n) => Math.min(n, SATURATION_COUNT)))].sort(
+    (a, b) => a - b,
+  );
+  let samples = values;
+  if (values.length > 4) {
+    const min = values[0],
+      max = values[values.length - 1];
+    const inner = values.slice(1, -1);
+    const ticks = [2, 5, 20].filter((n) => inner.includes(n));
+    // 缺少常用刻度时，从剩余次数中补充样线。
+    for (const fraction of [1 / 3, 2 / 3]) {
+      if (ticks.length >= 2) break;
+      const target = Math.round((values.length - 1) * fraction);
+      const candidate = values[target];
+      if (!ticks.includes(candidate)) ticks.push(candidate);
     }
+    samples = [min, ...ticks.slice(0, 2).sort((a, b) => a - b), max];
   }
+  return samples.map((count) => ({
+    count,
+    label: count === SATURATION_COUNT && counts.some((n) => n > count) ? count + "+ 次" : count + " 次",
+    ...mapLineVisual(count),
+  }));
+}
 
-  const maxes: number[] = [];
-  let end = n;
-  for (let classes = k; classes >= 1; classes--) {
-    maxes.push(data[end - 1]);
-    end = prev[end][classes];
-  }
-  maxes.reverse();
-  return maxes;
+/** 缩放仅轻微调整线宽，图例和线路使用相同倍率。 */
+export function lineScale(scale: number) {
+  return 1 + (scale - 1) * 0.15;
 }
 
 /** 每个车站作为起点或终点出现的次数。 */
@@ -313,38 +262,4 @@ export function zoomScale(zoom: number, baseZoom: number): number {
   if (!Number.isFinite(zoom) || zoom <= 0 || baseZoom <= 0) return 1;
   const scale = Math.pow(zoom / baseZoom, 0.4);
   return Math.round(Math.min(1.7, Math.max(0.8, scale)) * 10) / 10;
-}
-
-export type LegendTier = {
-  tier: LineTier;
-  /** 这一档里实际出现的最小 / 最大次数。 */
-  min: number;
-  max: number;
-};
-
-/** 当前图上实际出现的各档次数区间，供图例标注；空档不列出。 */
-export function lineLegendTiers(counts: number[], breaks: LineCountBreaks): LegendTier[] {
-  const byTier = new Map<LineTier, LegendTier>();
-  for (const count of counts) {
-    if (count <= 0) continue;
-    const tier = lineTier(count, breaks);
-    const entry = byTier.get(tier);
-    if (entry) {
-      entry.min = Math.min(entry.min, count);
-      entry.max = Math.max(entry.max, count);
-    } else {
-      byTier.set(tier, { tier, min: count, max: count });
-    }
-  }
-  const order: LineTier[] = ["low", "mid", "high"];
-  return order.flatMap((tier) => byTier.get(tier) ?? []);
-}
-
-export function formatLegendRange(tier: LegendTier): string {
-  return tier.min === tier.max ? `${tier.min} 次` : `${tier.min}–${tier.max} 次`;
-}
-
-/** 供图例画样线：与地图上同一档的粗细和不透明度。 */
-export function legendLineStyle(tier: LineTier): { width: number; opacity: number; color: string } {
-  return { ...LINE_BY_TIER[tier], color: MAP_LINE_COLOR };
 }

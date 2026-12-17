@@ -3,10 +3,13 @@ import type { Station, Trip } from "../../domain/types";
 import type { MapGranularity } from "../../map/buildLayers";
 import type { OverviewStats } from "../../stats/summarize";
 import { echarts } from "../charts/echarts";
-import { buildTripMapOption, ensureChinaMap } from "../map/tripMapChart";
+import { buildMapGraph } from "../../map/buildLayers";
+import { buildMapSeries, ensureChinaMap, mapFrame } from "../map/tripMapChart";
+import { frameGraph, projection, DEFAULT_ZOOM } from "../map/mapView";
 import { shareFooterStats } from "./shareStats";
+import { createShareBrand } from "./shareBrand";
 
-/** 2160 宽；高度按中国轮廓收紧，避免地图上下大片留白。 */
+/** 两种版式共用同一地图画布，按可绘制地点自动取景。 */
 export const SHARE_WIDTH = 2160;
 export const SHARE_HEIGHT = 1960;
 const FOOTER_HEIGHT = 300;
@@ -37,6 +40,7 @@ async function renderMapImage(
   trips: Trip[],
   stations: Station[],
   granularity: MapGranularity,
+  headerWidth: number,
 ): Promise<HTMLImageElement> {
   await ensureChinaMap();
   const host = document.createElement("div");
@@ -45,14 +49,22 @@ async function renderMapImage(
   // 画布本身就是目标像素，不再叠一层 devicePixelRatio，避免发糊。
   const chart = echarts.init(host, undefined, { renderer: "canvas", devicePixelRatio: 1 });
   try {
+    const graph = buildMapGraph(trips, stations, granularity);
+    chart.setOption({ ...mapFrame(true, { roam: false }), animation: false });
+    const view = projection(chart, DEFAULT_ZOOM, [], true);
+    const camera = frameGraph(graph, view, "fit")!;
+    chart.setOption({ geo: camera });
+    const labelViewport = projection(
+      chart,
+      camera.zoom,
+      [{ x: 0, y: 0, width: headerWidth, height: 160 }],
+      true,
+    );
     const finished = waitForChartFinished(chart);
-    chart.setOption(buildTripMapOption(trips, stations, { granularity, share: true, roam: false }), {
-      notMerge: true,
+    chart.setOption({
+      series: buildMapSeries(trips, stations, { granularity, share: true, labelViewport }, graph),
     });
     await finished;
-    await new Promise<void>((resolve) => {
-      window.setTimeout(resolve, 80);
-    });
     return loadImage(
       chart.getDataURL({
         type: "png",
@@ -126,25 +138,9 @@ function drawDuration(
 }
 
 export type PosterOptions = { portrait: boolean; metrics: string[]; period: string; highlights: string[] };
-function paintChrome(ctx: CanvasRenderingContext2D, stats: OverviewStats, options?: PosterOptions): void {
+function paintFooter(ctx: CanvasRenderingContext2D, stats: OverviewStats, options?: PosterOptions): void {
   const w = SHARE_WIDTH;
   const footerTop = MAP_HEIGHT;
-
-  ctx.fillStyle = "#d27a3a";
-  ctx.font = `600 48px ${FONT}`;
-  ctx.textAlign = "left";
-  ctx.fillText("火车记", 72, 80);
-  ctx.fillStyle = "rgba(236, 231, 220, 0.72)";
-  ctx.font = `400 26px ${FONT}`;
-  const years = stats.byYear.map((item) => item.year);
-  const span =
-    options?.period ??
-    (years.length === 0
-      ? ""
-      : years[0] === years[years.length - 1]
-        ? years[0]
-        : `${years[0]} – ${years[years.length - 1]}`);
-  ctx.fillText(span ? `个人铁路足迹  ·  ${span}` : "个人铁路足迹", 72, 122);
 
   ctx.fillStyle = "#0b1018";
   ctx.fillRect(0, footerTop, w, FOOTER_HEIGHT);
@@ -197,7 +193,10 @@ export async function renderShareCard(
   granularity: MapGranularity,
   options?: PosterOptions,
 ): Promise<Blob> {
-  const mapImage = await renderMapImage(trips, stations, granularity);
+  const brand = await createShareBrand(112);
+  const periodX = 72 + brand.width + 40;
+  const periodWidth = options?.period ? 460 : 0;
+  const mapImage = await renderMapImage(trips, stations, granularity, periodX + periodWidth);
   const canvas = document.createElement("canvas");
   canvas.width = SHARE_WIDTH;
   canvas.height = options?.portrait ? 2880 : SHARE_HEIGHT;
@@ -208,15 +207,24 @@ export async function renderShareCard(
   ctx.fillStyle = "#0b1018";
   ctx.fillRect(0, 0, SHARE_WIDTH, canvas.height);
   ctx.drawImage(mapImage, 0, 0, SHARE_WIDTH, MAP_HEIGHT);
-  paintChrome(ctx, stats, options);
+  ctx.drawImage(brand, 72, 32);
+  if (options?.period) {
+    ctx.save();
+    ctx.fillStyle = "#abbfcf";
+    ctx.font = `500 32px ${FONT}`;
+    ctx.textBaseline = "middle";
+    ctx.fillText(options.period, periodX, 88, periodWidth);
+    ctx.restore();
+  }
+  paintFooter(ctx, stats, options);
   if (options?.portrait) {
     ctx.textAlign = "left";
-    ctx.fillStyle = "#82c9c2";
-    ctx.font = `600 60px ${FONT}`;
-    ctx.fillText("旅途回顾", 100, 2080);
+    ctx.textBaseline = "middle";
     ctx.font = `500 48px ${FONT}`;
     ctx.fillStyle = "#ece7dc";
-    options.highlights.forEach((line, i) => ctx.fillText(line, 100, 2230 + i * 130, 1950));
+    const gap = Math.min(180, (canvas.height - SHARE_HEIGHT) / (options.highlights.length + 1));
+    const firstY = (canvas.height + SHARE_HEIGHT - (options.highlights.length - 1) * gap) / 2;
+    options.highlights.forEach((line, i) => ctx.fillText(line, 100, firstY + i * gap, 1950));
   }
 
   const blob = await new Promise<Blob>((resolve, reject) => {

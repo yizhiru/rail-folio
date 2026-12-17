@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { loadArchive } from "./repository";
+import { loadArchive, writeBinaryFile } from "./repository";
 import { ARCHIVE_VERSION } from "../domain/types";
 
 const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
@@ -17,6 +17,17 @@ beforeEach(() => {
   mocks.invoke.mockReset();
 });
 afterEach(() => vi.unstubAllGlobals());
+
+it("passes the UTF-8 save path and video bytes to native storage without JSON expansion", async () => {
+  const path = "/目录/足迹 2026.mp4";
+  const bytes = new Uint8Array([0, 0, 255, 9]);
+  await writeBinaryFile(path, bytes);
+  expect(mocks.invoke).toHaveBeenCalledWith(
+    "write_binary_file",
+    new Uint8Array([...new TextEncoder().encode(path), 0, ...bytes]),
+  );
+  await expect(writeBinaryFile("bad\0path", bytes)).rejects.toThrow("无效导出路径");
+});
 
 describe("archive recovery", () => {
   it("keeps future-version files untouched", async () => {

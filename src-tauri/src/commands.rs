@@ -223,15 +223,28 @@ pub async fn write_text_file(
     write_atomic(Path::new(&path), &contents)
 }
 
+fn binary_export(body: &[u8]) -> Result<(&Path, &[u8]), String> {
+    let mut fields = body.splitn(2, |b| *b == 0);
+    let name =
+        std::str::from_utf8(fields.next().unwrap_or_default()).map_err(|_| "无效导出路径")?;
+    let data = fields.next().ok_or("导出数据不完整")?;
+    if name.is_empty() || data.is_empty() {
+        return Err("导出路径或内容为空".into());
+    }
+    Ok((Path::new(name), data))
+}
+
 #[tauri::command]
 pub async fn write_binary_file(
     app: tauri::AppHandle,
-    path: String,
-    contents: Vec<u8>,
+    request: tauri::ipc::Request<'_>,
 ) -> Result<(), String> {
-    let dest = Path::new(&path);
+    let tauri::ipc::InvokeBody::Raw(body) = request.body() else {
+        return Err("需要二进制导出数据".into());
+    };
+    let (dest, contents) = binary_export(body)?;
     check_export_path(&archive_path(&app)?, dest)?;
-    write_atomic(dest, &contents)
+    write_atomic(dest, contents)
 }
 
 #[tauri::command]
@@ -280,6 +293,17 @@ fn is_image(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn binary_export_retains_unicode_and_embedded_zeros() {
+        let body = "足迹 2026.mp4\0\0\0data".as_bytes();
+        let (path, bytes) = binary_export(body).unwrap();
+        assert_eq!(path, Path::new("足迹 2026.mp4"));
+        assert_eq!(bytes, b"\0\0data");
+        for invalid in [b"".as_slice(), b"\0data", b"name", b"name\0", b"\xff\0data"] {
+            assert!(binary_export(invalid).is_err());
+        }
+    }
 
     struct TempDir(PathBuf);
     impl TempDir {

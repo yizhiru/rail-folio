@@ -122,9 +122,14 @@ export function analyzeTrips(trips: Trip[], stations: Station[]): AnalyzeStats {
   };
 }
 
-export function analyzeYear(trips: Trip[], stations: Station[], year: string): YearView {
+export function analyzeYear(
+  trips: Trip[],
+  stations: Station[],
+  year: string,
+  history: Trip[] = trips,
+): YearView {
   const yearTrips = trips.filter((trip) => trip.date.slice(0, 4) === year);
-  const footprint = yearlyNewPlaces(trips, stations).find((item) => item.year === year);
+  const footprint = yearlyNewPlaces(trips, stations, history).find((item) => item.year === year);
   return {
     year,
     slice: sliceStats(yearTrips, stations),

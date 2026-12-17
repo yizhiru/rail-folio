@@ -144,7 +144,13 @@ export async function writeTextFile(path: string, contents: string): Promise<voi
 }
 
 export async function writeBinaryFile(path: string, data: Uint8Array): Promise<void> {
-  await invoke("write_binary_file", { path, contents: Array.from(data) });
+  // 用 NUL 分隔 UTF-8 路径与二进制内容，避免把视频逐字节展开成 JSON 数组。
+  if (!path || path.includes("\0")) throw new Error("无效导出路径");
+  const name = new TextEncoder().encode(path);
+  const body = new Uint8Array(name.length + 1 + data.length);
+  body.set(name);
+  body.set(data, name.length + 1);
+  await invoke("write_binary_file", body);
 }
 
 export async function readTextFile(path: string): Promise<string> {

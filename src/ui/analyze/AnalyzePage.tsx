@@ -79,14 +79,12 @@ function yearCharts(view: YearView) {
 export function AnalyzePage({ trips, stations, browse }: Props) {
   const years = useMemo(() => listYears(trips, stations), [trips, stations]);
   const [year, setYear] = useState(years[0] ?? "");
-  const explorer = useExplorer(stations);
-  const yearTrips = useMemo(
-    () => (year ? trips.filter((trip) => trip.date.slice(0, 4) === year) : []),
-    [trips, year],
-  );
+  const explorer = useExplorer(stations, trips, year);
+  const yearTrips = explorer.trips;
+  const scope = explorer.active ? yearTrips : trips;
   const yearView = useMemo(
-    () => (year ? analyzeYear(trips, stations, year) : undefined),
-    [trips, stations, year],
+    () => (year ? analyzeYear(scope, stations, year, trips) : undefined),
+    [scope, stations, year, trips],
   );
   const charts = useMemo(() => (yearView ? yearCharts(yearView) : undefined), [yearView]);
 
@@ -107,7 +105,7 @@ export function AnalyzePage({ trips, stations, browse }: Props) {
         <select
           value={year}
           onChange={(event) => {
-            explorer.map.select(null);
+            explorer.reset();
             setYear(event.target.value);
           }}
           aria-label="年份"
@@ -118,16 +116,9 @@ export function AnalyzePage({ trips, stations, browse }: Props) {
             </option>
           ))}
         </select>
-        <span className="muted">{summary.change}</span>
-        {yearTrips.length > 0 && (
-          <ShareCardDialog
-            key={year}
-            trips={trips}
-            stations={stations}
-            granularity={explorer.map.granularity}
-            year={year}
-          />
-        )}
+        <span className="muted">
+          {explorer.active ? "筛选结果 · " + yearTrips.length + " 程" : summary.change}
+        </span>
       </div>
 
       {slice ? (
@@ -195,13 +186,32 @@ export function AnalyzePage({ trips, stations, browse }: Props) {
           )}
         </div>
       )}
-      {yearTrips.length ? (
+      {explorer.map.filter.source.length ? (
         <div className="card map-wrap">
-          <TripMap trips={yearTrips} stations={stations} {...explorer.map} browse={browse} />
+          <TripMap
+            trips={yearTrips}
+            stations={stations}
+            {...explorer.map}
+            browse={browse}
+            actions={
+              !!yearTrips.length && (
+                <ShareCardDialog
+                  key={year}
+                  filtered={explorer.active}
+                  trips={scope}
+                  stations={stations}
+                  granularity={explorer.map.granularity}
+                  year={year}
+                />
+              )
+            }
+          />
         </div>
       ) : null}
 
-      {!yearTrips.length && <span className="muted">本年没有出发行程，新增足迹来自上一年出发的跨年行程。</span>}
+      {!explorer.map.filter.source.length && (
+        <span className="muted">本年没有出发行程，新增足迹来自上一年出发的跨年行程。</span>
+      )}
       {charts && yearTrips.length > 0 ? (
         <div className="grid-stats">
           <article className="card">

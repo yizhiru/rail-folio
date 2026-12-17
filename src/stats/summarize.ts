@@ -115,7 +115,7 @@ export function routeCounts(trips: Trip[], stations: Station[]): RouteCount[] {
     .slice(0, TOP_ROUTE_COUNT);
 }
 
-export function summarizeTrips(trips: Trip[], stations: Station[]): OverviewStats {
+export function summarizeTrips(trips: Trip[], stations: Station[], history: Trip[] = trips): OverviewStats {
   const stationMap = new Map(stations.map((station) => [station.id, station]));
   const years = new Map<string, { count: number; spend: number; pricedCount: number }>();
   const cityCounts = new Map<string, CityAgg>();
@@ -218,7 +218,7 @@ export function summarizeTrips(trips: Trip[], stations: Station[]): OverviewStat
           ...tripStations(longestTrip, stationMap),
         }
       : undefined,
-    byYear: yearlyNewPlaces(trips, stations).map((footprint) => {
+    byYear: yearlyNewPlaces(trips, stations, history).map((footprint) => {
       const agg = years.get(footprint.year);
       return {
         ...footprint,

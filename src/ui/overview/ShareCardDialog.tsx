@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
+import { ReplayDialog } from "./ReplayDialog";
 import { save } from "@tauri-apps/plugin-dialog";
 import { isTauri, writeBinaryFile } from "../../data/repository";
 import { summarizeTrips } from "../../stats/summarize";
@@ -8,19 +9,45 @@ import type { MapGranularity } from "../../map/buildLayers";
 import { Dialog } from "../Dialog";
 import { copyImageBlob, downloadBlob, renderShareCard } from "./shareCard";
 const labels = ["乘车次数", "到过城市", "到过车站", "乘车时长", "总花费"];
-type Props = { trips: Trip[]; stations: Station[]; granularity: MapGranularity; year?: string };
+type Props = {
+  trips: Trip[];
+  stations: Station[];
+  granularity: MapGranularity;
+  filtered?: boolean;
+  year?: string;
+};
 export function ShareCardDialog(props: Props) {
-  const [open, set] = useState(false);
+  const [mode, set] = useState<"image" | "video">();
+  const close = () => set(undefined);
+  const tabs = (
+    <div className="share-modes" role="group" aria-label="分享方式">
+      <button aria-pressed={mode === "image"} onClick={() => set("image")}>
+        足迹图片
+      </button>
+      <button aria-pressed={mode === "video"} onClick={() => set("video")}>
+        足迹视频
+      </button>
+    </div>
+  );
   return (
     <>
-      <button className="link push" onClick={() => set(true)}>
+      <button className="link push" onClick={() => set("image")}>
         分享足迹
       </button>
-      {open && <Poster {...props} close={() => set(false)} />}
+      {mode === "image" && <Poster {...props} close={close} tabs={tabs} />}
+      {mode === "video" && <ReplayDialog {...props} close={close} tabs={tabs} />}
     </>
   );
 }
-function Poster({ trips, stations, year, granularity, close }: Props & { close: () => void }) {
+function Poster({
+  trips,
+  stations,
+  year,
+  granularity,
+  close,
+  filtered,
+  tabs,
+}: Props & { close: () => void; tabs: ReactNode }) {
   const [period, choose] = useState(year ?? "");
   const [start, from] = useState("");
   const [end, to] = useState("");
@@ -58,15 +85,13 @@ function Poster({ trips, stations, year, granularity, close }: Props & { close: 
       ? ["首程日期　" + dates[0], "最近出行　" + dates[dates.length - 1]]
       : ["第一程　" + r.first, "最近一程　" + r.last];
     if (rows.length === 1) highlights.pop();
-    if (period && period !== "custom") highlights.push("最忙月份　" + r.busiest, r.change);
+    if (period && period !== "custom")
+      highlights.push("最忙月份　" + r.busiest, ...(filtered ? [] : [r.change]));
     highlights.push("跨夜行程　" + r.nights + " 程");
     const blob = await renderShareCard(rows, stations, stats, city ? "city" : "station", {
       metrics,
       portrait,
-      period:
-        period === "custom"
-          ? [start || dates[0], end || dates[dates.length - 1]].join(" — ")
-          : period || "全部行程",
+      period: period === "custom" ? [start || dates[0], end || dates[dates.length - 1]].join(" — ") : period,
       highlights,
     });
     setImage({ blob, url: URL.createObjectURL(blob) });
@@ -122,9 +147,10 @@ function Poster({ trips, stations, year, granularity, close }: Props & { close: 
       ) : (
         <>
           <fieldset disabled={busy} className="stack">
+            {tabs}
             <div className="toolbar">
               <select aria-label="分享范围" value={period} onChange={(e) => choose(e.target.value)}>
-                <option value="">全部年份</option>
+                <option value="">{filtered ? "当前筛选结果" : "全部年份"}</option>
                 {[...new Set(trips.map((t) => t.date.slice(0, 4)))]
                   .sort()
                   .reverse()
@@ -167,6 +193,7 @@ function Poster({ trips, stations, year, granularity, close }: Props & { close: 
               仅显示城市，隐藏具体车站
             </label>
             <small>
+              {filtered ? "仅限地图筛选范围 · " : ""}
               {rows.length} 程{portrait ? " · 竖版包含首程和最近出行日期" : ""}
             </small>
             <button

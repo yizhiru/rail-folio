@@ -15,8 +15,12 @@ function trip(date: string, fromStationId: string, toStationId: string, extra: P
   return {
     id: `${date}|${fromStationId}|${toStationId}`,
     fingerprint: "test",
-    date, fromStationId, toStationId,
-    trainNo: "G1", category: "G", source: "manual",
+    date,
+    fromStationId,
+    toStationId,
+    trainNo: "G1",
+    category: "G",
+    source: "manual",
     ...extra,
   };
 }
@@ -41,6 +45,13 @@ describe("yearlyNewPlaces", () => {
     expect(stats.byYear.reduce((sum, year) => sum + year.newStationCount, 0)).toBe(stats.stationCount);
   });
 
+  it("uses the full archive for first visits after filtering", () => {
+    const shown = [trip("2025-02-01", "hq", "nj")];
+    const archive = [...shown, trip("2024-01-01", "sh", "nj")];
+    expect(summarizeTrips(shown, stations, archive).byYear).toMatchObject([
+      { year: "2025", newCityCount: 0, newStationCount: 1 },
+    ]);
+  });
   it("reassigns first visits when an earlier trip is added", () => {
     const recent = trip("2025-02-01", "sh", "nj");
     expect(yearlyNewPlaces([recent], stations)[0].newCityCount).toBe(2);
@@ -51,10 +62,9 @@ describe("yearlyNewPlaces", () => {
   });
 
   it("uses city aliases and station-name fallback for custom or missing stations", () => {
-    expect(yearlyNewPlaces([
-      trip("2024-01-01", "wh", "wc"),
-      trip("2025-01-01", "杭州东", "杭州"),
-    ], stations)).toEqual([
+    expect(
+      yearlyNewPlaces([trip("2024-01-01", "wh", "wc"), trip("2025-01-01", "杭州东", "杭州")], stations),
+    ).toEqual([
       { year: "2024", newCityCount: 1, newStationCount: 2 },
       { year: "2025", newCityCount: 1, newStationCount: 2 },
     ]);
@@ -64,22 +74,33 @@ describe("yearlyNewPlaces", () => {
   });
 
   it("assigns cross-year arrivals to the arrival year, including inferred and explicit offsets", () => {
-    for (const extra of [
-      { departureTime: "23:00", arrivalTime: "01:00" },
-      { arrivalDayOffset: 2 },
-    ]) {
+    for (const extra of [{ departureTime: "23:00", arrivalTime: "01:00" }, { arrivalDayOffset: 2 }]) {
       const trips = [trip("2024-12-31", "sh", "nj", extra)];
       expect(yearlyNewPlaces(trips, stations)).toEqual([
         { year: "2024", newCityCount: 1, newStationCount: 1 },
         { year: "2025", newCityCount: 1, newStationCount: 1 },
       ]);
       expect(summarizeTrips(trips, stations).byYear[1]).toMatchObject({
-        year: "2025", count: 0, pricedCount: 0, spend: undefined, newCityCount: 1, newStationCount: 1,
+        year: "2025",
+        count: 0,
+        pricedCount: 0,
+        spend: undefined,
+        newCityCount: 1,
+        newStationCount: 1,
       });
     }
-    expect(yearlyNewPlaces([trip("2024-12-31", "sh", "nj", {
-      departureTime: "23:00", arrivalTime: "23:00", arrivalDayOffset: 0,
-    })], stations)).toEqual([{ year: "2024", newCityCount: 2, newStationCount: 2 }]);
+    expect(
+      yearlyNewPlaces(
+        [
+          trip("2024-12-31", "sh", "nj", {
+            departureTime: "23:00",
+            arrivalTime: "23:00",
+            arrivalDayOffset: 0,
+          }),
+        ],
+        stations,
+      ),
+    ).toEqual([{ year: "2024", newCityCount: 2, newStationCount: 2 }]);
   });
 
   it("handles an empty archive", () => {

@@ -20,10 +20,7 @@ function trip(partial: Partial<Trip>): Trip {
 describe("buildMapSeries", () => {
   it("keeps reverse OD pairs as two arcs", () => {
     const series = buildMapSeries(
-      [
-        trip({ fromStationId: "HGH", toStationId: "UUH" }),
-        trip({ fromStationId: "UUH", toStationId: "HGH" }),
-      ],
+      [trip({ fromStationId: "HGH", toStationId: "UUH" }), trip({ fromStationId: "UUH", toStationId: "HGH" })],
       bundledStations,
       { granularity: "station" },
     );
@@ -34,7 +31,7 @@ describe("buildMapSeries", () => {
     expect(lines[0].lineStyle.curveness).toBe(lines[1].lineStyle.curveness);
   });
 
-  it("thickens lines by adaptive frequency tiers", () => {
+  it("thickens lines continuously with frequency", () => {
     const series = buildMapSeries(
       [
         trip({ fromStationId: "HGH", toStationId: "UUH" }),
@@ -76,9 +73,7 @@ describe("buildMapSeries", () => {
       { granularity: "station" },
     );
     const lines = (series[0] as { data: Array<{ fromId: string; toId: string }> }).data;
-    const points = (
-      series[1] as { data: Array<{ name: string; lineIndices: number[] }> }
-    ).data;
+    const points = (series[1] as { data: Array<{ name: string; lineIndices: number[] }> }).data;
     expect(points).toHaveLength(3);
     for (const point of points) {
       expect(point.lineIndices).toHaveLength(2);
@@ -100,9 +95,7 @@ describe("buildMapSeries", () => {
       bundledStations,
       { granularity: "station" },
     );
-    const points = (
-      series[1] as { data: Array<{ name: string; departures: number; arrivals: number }> }
-    ).data;
+    const points = (series[1] as { data: Array<{ name: string; departures: number; arrivals: number }> }).data;
     const hgh = bundledStations.find((station) => station.id === "HGH");
     const point = points.find((item) => item.name === hgh?.name);
     expect(point).toMatchObject({ departures: 2, arrivals: 1 });
@@ -114,20 +107,38 @@ describe("buildMapSeries", () => {
       trip({ fromStationId: "HGH", toStationId: "UUH" }),
     ];
     const widthOf = (scale: number, share = false) =>
-      (buildMapSeries(trips, bundledStations, { granularity: "station", share, scale })[0] as {
-        data: Array<{ lineStyle: { width: number } }>;
-      }).data[0].lineStyle.width;
+      (
+        buildMapSeries(trips, bundledStations, { granularity: "station", share, scale })[0] as {
+          data: Array<{ lineStyle: { width: number } }>;
+        }
+      ).data[0].lineStyle.width;
     expect(widthOf(1.5)).toBeGreaterThan(widthOf(1));
     expect(widthOf(0.8)).toBeLessThan(widthOf(1));
     expect(widthOf(1.5, true)).toBe(widthOf(1, true));
   });
 
+  it("keeps frequency differences in the poster and never shrinks a selected frequent route", () => {
+    const trips = [
+      ...Array.from({ length: 20 }, () => trip({})),
+      ...Array.from({ length: 16 }, () => trip({ fromStationId: "UUH", toStationId: "HGH" })),
+    ];
+    const widths = (share = false, selected = false) => {
+      const series = buildMapSeries(trips, bundledStations, {
+        granularity: "station",
+        scale: 1.7,
+        share,
+        selection: selected ? { fromId: "HGH", toId: "UUH" } : null,
+      });
+      return (series[0] as { data: { lineStyle: { width: number } }[] }).data.map((l) => l.lineStyle.width);
+    };
+    expect(widths()[1]).toBeGreaterThan(widths()[0]);
+    expect(widths(true)[1]).toBeGreaterThan(widths(true)[0]);
+    expect(widths(false, true)[1]).toBeGreaterThan(widths()[1]);
+  });
+
   it("shortens long arcs and keeps the pair on the same side", () => {
     const series = buildMapSeries(
-      [
-        trip({ fromStationId: "HGH", toStationId: "UUH" }),
-        trip({ fromStationId: "UUH", toStationId: "HGH" }),
-      ],
+      [trip({ fromStationId: "HGH", toStationId: "UUH" }), trip({ fromStationId: "UUH", toStationId: "HGH" })],
       bundledStations,
       { granularity: "station" },
     );
@@ -140,7 +151,7 @@ describe("buildMapSeries", () => {
 });
 
 describe("buildMapLegend", () => {
-  it("lists tiers and counts trips that cannot be drawn", () => {
+  it("lists reference counts and counts trips that cannot be drawn", () => {
     const stations = [...bundledStations, { id: "custom:无坐标", name: "无坐标" }];
     const legend = buildMapLegend(
       [
@@ -151,13 +162,13 @@ describe("buildMapLegend", () => {
       stations,
       "station",
     );
-    expect(legend.tiers).toHaveLength(1);
-    expect(legend.tiers[0].label).toBe("2 次");
+    expect(legend.samples).toHaveLength(1);
+    expect(legend.samples[0].label).toBe("2 次");
     expect(legend.unplotted).toBe(1);
   });
 
   it("is empty when there are no trips", () => {
-    expect(buildMapLegend([], bundledStations, "station")).toEqual({ tiers: [], unplotted: 0 });
+    expect(buildMapLegend([], bundledStations, "station")).toEqual({ samples: [], unplotted: 0 });
   });
 });
 
@@ -208,11 +219,11 @@ describe("city granularity", () => {
 
   it("builds the legend from city-level lines", () => {
     // 城市：上海 → 杭州 合并成 2 次，反向 1 次；车站：三条线各 1 次。
-    expect(buildMapLegend(trips, bundledStations, "city").tiers.map((tier) => tier.label)).toEqual([
+    expect(buildMapLegend(trips, bundledStations, "city").samples.map((sample) => sample.label)).toEqual([
       "1 次",
       "2 次",
     ]);
-    expect(buildMapLegend(trips, bundledStations, "station").tiers.map((tier) => tier.label)).toEqual([
+    expect(buildMapLegend(trips, bundledStations, "station").samples.map((sample) => sample.label)).toEqual([
       "1 次",
     ]);
   });
@@ -224,8 +235,10 @@ describe("map labels", () => {
     for (const granularity of ["city", "station"] as const) {
       const series = buildMapSeries(trips, bundledStations, { granularity });
       const points = series[1] as {
-        symbol: string; data: Array<{ id: string; lineIndices: number[] }>;
-        itemStyle: { color: string }; symbolSize: (value: number[]) => number;
+        symbol: string;
+        data: Array<{ id: string; lineIndices: number[] }>;
+        itemStyle: { color: string };
+        symbolSize: (value: number[]) => number;
       };
       expect(points.symbol).toBe(granularity === "city" ? "circle" : "roundRect");
       expect(points.itemStyle.color).toBe("#82c9c2");
@@ -239,10 +252,19 @@ describe("map labels", () => {
 
   it("adds noninteractive halos only to the top three above-median places", () => {
     const stations = Array.from({ length: 12 }, (_, i) => ({
-      id: `s${i}`, name: `站${i}`, city: `城${i}`, lng: 90 + i, lat: 30 + i / 3,
+      id: `s${i}`,
+      name: `站${i}`,
+      city: `城${i}`,
+      lng: 90 + i,
+      lat: 30 + i / 3,
     }));
-    const trips = stations.slice(1).flatMap((station, i) =>
-      Array.from({ length: i < 4 ? 14 - i : 1 }, () => trip({ fromStationId: "s0", toStationId: station.id })));
+    const trips = stations
+      .slice(1)
+      .flatMap((station, i) =>
+        Array.from({ length: i < 4 ? 14 - i : 1 }, () =>
+          trip({ fromStationId: "s0", toStationId: station.id }),
+        ),
+      );
     for (const granularity of ["city", "station"] as const) {
       const series = buildMapSeries(trips, stations, { granularity });
       const points = (series[1] as { data: Array<{ name: string; label: { show: boolean } }> }).data;
@@ -256,16 +278,44 @@ describe("map labels", () => {
     }
   });
 
-  it("uses projected layout without dropping points or changing share labels", () => {
-    const stations = Array.from({ length: 20 }, (_, i) => ({ id: `s${i}`, name: `站${i}`, city: `城${i}`, lng: 90 + i, lat: 30 + i / 3 }));
+  it("groups close markers without losing members and lays out poster labels at export resolution", () => {
+    const stations = Array.from({ length: 20 }, (_, i) => ({
+      id: `s${i}`,
+      name: `站${i}`,
+      city: `城${i}`,
+      lng: 90 + i,
+      lat: 30 + i / 3,
+    }));
     const trips = stations.slice(1).map((station) => trip({ fromStationId: "s0", toStationId: station.id }));
-    const viewport = { width: 800, height: 500, zoom: 1.15, project: ([lng]: [number, number]) => [100 + (lng - 90) * 10, 200] };
-    const pointsAt = (share = false) => (buildMapSeries(trips, stations, { granularity: "city", labelViewport: viewport, share })[1] as {
-      data: Array<{ name: string; label: { show: boolean } }>;
-    }).data;
-    expect(pointsAt()).toHaveLength(20);
-    expect(pointsAt().filter((p) => p.label.show).length).toBeLessThan(20);
-    expect(pointsAt().find((p) => p.name === "城0")?.label.show).toBe(true);
-    expect(pointsAt(true).filter((p) => p.label.show)).toHaveLength(8);
+    const viewport = {
+      width: 800,
+      height: 500,
+      zoom: 1.15,
+      project: ([lng]: [number, number]) => [100 + (lng - 90) * 10, 200],
+    };
+    const pointsAt = (share = false, view = viewport) =>
+      (
+        buildMapSeries(trips, stations, { granularity: "city", labelViewport: view, share })[1] as {
+          data: Array<{ id: string; members?: string[]; name: string; label: { show: boolean } }>;
+        }
+      ).data;
+    const markers = pointsAt();
+    expect(markers.length).toBeLessThan(20);
+    expect(new Set(markers.flatMap((p) => p.members ?? [p.id]))).toEqual(
+      new Set(stations.map((s) => "city:" + s.city)),
+    );
+    expect(pointsAt(false, { ...viewport, zoom: 32 })).toHaveLength(20);
+    expect(pointsAt(true)).toHaveLength(20);
+    const poster = {
+      width: 2160,
+      height: 1660,
+      zoom: 3,
+      project: ([lng]: [number, number]) => [
+        160 + ((lng - 90) % 5) * 400,
+        250 + Math.floor((lng - 90) / 5) * 350,
+      ],
+    };
+    expect(pointsAt(true, poster).filter((p) => p.label.show).length).toBeGreaterThan(8);
+    expect(pointsAt(true).filter((p) => p.label.show).length).toBeLessThan(8);
   });
 });

@@ -91,10 +91,13 @@ function buildOptions(stats: OverviewStats) {
   return { cityOption };
 }
 
-export function OverviewPage({ trips, stations, browse }: Props) {
-  const stats = useMemo(() => summarizeTrips(trips, stations), [trips, stations]);
-  const explorer = useExplorer(stations);
+export function OverviewPage({ trips: source, stations, browse }: Props) {
+  const explorer = useExplorer(stations, source);
+  const trips = explorer.trips;
+  const stats = useMemo(() => summarizeTrips(trips, stations, source), [trips, stations, source]);
+
   const memories = useMemo(() => {
+    if (!trips.length) return [];
     const sorted = [...trips].sort(compareTripsRecentFirst).reverse();
     const today = localMinute().slice(0, 10);
     const then = sorted.filter((t) => t.date < today && t.date.slice(5) === today.slice(5));
@@ -161,125 +164,138 @@ export function OverviewPage({ trips, stations, browse }: Props) {
           stations={stations}
           {...explorer.map}
           browse={browse}
-          actions={<ShareCardDialog trips={trips} stations={stations} granularity={explorer.map.granularity} />}
-        />
-      </div>
-      <div className="toolbar memories">
-        <strong>旅行记忆</strong>
-        {memories.map((m) => (
-          <button
-            key={m.label}
-            className="link"
-            onClick={() => browse({ label: m.label, ids: new Set(m.rows.map((t) => t.id)) })}
-          >
-            {m.label}　{m.rows[0].date} · {m.rows[0].trainNo}
-          </button>
-        ))}
-      </div>
-      <div className="grid-years">
-        <article className="card">
-          <div className="card-head year-head">
-            <div className="label">年度出行</div>
-            {yearView.pageCount > 1 ? (
-              <div className="pager" role="group" aria-label="年份范围">
-                <button
-                  type="button"
-                  aria-label="更早的年份"
-                  disabled={!yearView.hasOlder}
-                  onClick={() => setYearPage(yearView.page + 1)}
-                >
-                  ‹
-                </button>
-                <span>{yearView.label}</span>
-                <button
-                  type="button"
-                  aria-label="更近的年份"
-                  disabled={!yearView.hasNewer}
-                  onClick={() => setYearPage(yearView.page - 1)}
-                >
-                  ›
-                </button>
-              </div>
-            ) : null}
-          </div>
-          <EChart option={yearCountOption} className="chart-wrap" />
-        </article>
-        <article className="card">
-          <div className="card-head year-head">
-            <div className="label">年度花费</div>
-            {spendLabel ? <div className="hint">{spendLabel}</div> : null}
-          </div>
-          {hasYearSpend(stats.byYear) ? (
-            <EChart option={yearSpendOption} className="chart-wrap" />
-          ) : (
-            <div className="muted chart-empty">还没有填写票价的行程</div>
-          )}
-        </article>
-        <article className="card">
-          <div className="card-head year-head">
-            <div className="label">年度新增足迹</div>
-            <div className="new-places-legend">
-              <span>
-                <i className="new-places-city" aria-hidden="true" />
-                新增城市
-              </span>
-              <span>
-                <i className="new-places-station" aria-hidden="true" />
-                新增车站
-              </span>
-            </div>
-          </div>
-          <EChart option={yearFootprintOption} className="chart-wrap" />
-        </article>
-      </div>
-
-      <div className="grid-stats">
-        <article className="card">
-          <div className="label">常去城市</div>
-          <EChart option={cityOption} onPick={explorer.city} className="chart-wrap" />
-        </article>
-        <article className="card stack">
-          <div className="label">常坐线路</div>
-          <div style={{ overflowX: "auto" }}>
-            <table className="table table-routes">
-              <thead>
-                <tr>
-                  <th>区间</th>
-                  <th className="num">次数</th>
-                </tr>
-              </thead>
-              <tbody>
-                {stats.topRoutes.map((row) => (
-                  <tr key={`${row.fromName}|${row.toName}`}>
-                    <td>
-                      <button className="link" onClick={() => explorer.route(row.fromName, row.toName)}>
-                        {row.fromName} → {row.toName}
-                      </button>
-                    </td>
-                    <td className="num">{row.tripCount}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </article>
-      </div>
-      <div className="cards cards-2">
-        <HighlightCard
-          label="最贵一程"
-          value={
-            <div className="value value-compact">
-              {stats.maxPriceTrip ? formatTicketPrice(stats.maxPriceTrip.ticketPrice) : "—"}
-            </div>
+          actions={
+            !!trips.length && (
+              <ShareCardDialog
+                filtered={explorer.active}
+                trips={trips}
+                stations={stations}
+                granularity={explorer.map.granularity}
+              />
+            )
           }
-          trip={stats.maxPriceTrip}
-        />
-        <HighlightCard
-          label="最长一程"
-          value={<DurationValue minutes={stats.longestTrip ? stats.longestTrip.minutes : null} />}
-          trip={stats.longestTrip}
         />
       </div>
+      {!!trips.length && (
+        <>
+          <div className="toolbar memories">
+            <strong>旅行记忆</strong>
+            {memories.map((m) => (
+              <button
+                key={m.label}
+                className="link"
+                onClick={() => browse({ label: m.label, ids: new Set(m.rows.map((t) => t.id)) })}
+              >
+                {m.label}　{m.rows[0].date} · {m.rows[0].trainNo}
+              </button>
+            ))}
+          </div>
+          <div className="grid-years">
+            <article className="card">
+              <div className="card-head year-head">
+                <div className="label">年度出行</div>
+                {yearView.pageCount > 1 ? (
+                  <div className="pager" role="group" aria-label="年份范围">
+                    <button
+                      type="button"
+                      aria-label="更早的年份"
+                      disabled={!yearView.hasOlder}
+                      onClick={() => setYearPage(yearView.page + 1)}
+                    >
+                      ‹
+                    </button>
+                    <span>{yearView.label}</span>
+                    <button
+                      type="button"
+                      aria-label="更近的年份"
+                      disabled={!yearView.hasNewer}
+                      onClick={() => setYearPage(yearView.page - 1)}
+                    >
+                      ›
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+              <EChart option={yearCountOption} className="chart-wrap" />
+            </article>
+            <article className="card">
+              <div className="card-head year-head">
+                <div className="label">年度花费</div>
+                {spendLabel ? <div className="hint">{spendLabel}</div> : null}
+              </div>
+              {hasYearSpend(stats.byYear) ? (
+                <EChart option={yearSpendOption} className="chart-wrap" />
+              ) : (
+                <div className="muted chart-empty">还没有填写票价的行程</div>
+              )}
+            </article>
+            <article className="card">
+              <div className="card-head year-head">
+                <div className="label">年度新增足迹</div>
+                <div className="new-places-legend">
+                  <span>
+                    <i className="new-places-city" aria-hidden="true" />
+                    新增城市
+                  </span>
+                  <span>
+                    <i className="new-places-station" aria-hidden="true" />
+                    新增车站
+                  </span>
+                </div>
+              </div>
+              <EChart option={yearFootprintOption} className="chart-wrap" />
+            </article>
+          </div>
+
+          <div className="grid-stats">
+            <article className="card">
+              <div className="label">常去城市</div>
+              <EChart option={cityOption} onPick={explorer.city} className="chart-wrap" />
+            </article>
+            <article className="card stack">
+              <div className="label">常坐线路</div>
+              <div style={{ overflowX: "auto" }}>
+                <table className="table table-routes">
+                  <thead>
+                    <tr>
+                      <th>区间</th>
+                      <th className="num">次数</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {stats.topRoutes.map((row) => (
+                      <tr key={`${row.fromName}|${row.toName}`}>
+                        <td>
+                          <button className="link" onClick={() => explorer.route(row.fromName, row.toName)}>
+                            {row.fromName} → {row.toName}
+                          </button>
+                        </td>
+                        <td className="num">{row.tripCount}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </article>
+          </div>
+          <div className="cards cards-2">
+            <HighlightCard
+              label="最贵一程"
+              value={
+                <div className="value value-compact">
+                  {stats.maxPriceTrip ? formatTicketPrice(stats.maxPriceTrip.ticketPrice) : "—"}
+                </div>
+              }
+              trip={stats.maxPriceTrip}
+            />
+            <HighlightCard
+              label="最长一程"
+              value={<DurationValue minutes={stats.longestTrip ? stats.longestTrip.minutes : null} />}
+              trip={stats.longestTrip}
+            />
+          </div>
+        </>
+      )}
     </section>
   );
 }

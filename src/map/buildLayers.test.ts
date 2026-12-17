@@ -4,17 +4,13 @@ import {
   countUnplottedTrips,
   DEFAULT_MAP_GRANULARITY,
   parseMapGranularity,
-  formatLegendRange,
-  lineCountBreaks,
+  lineLegendSamples,
   lineCurveness,
-  lineLegendTiers,
-  lineTier,
   mapLineVisual,
   stationCounts,
   stationVisits,
   tripLines,
   zoomScale,
-  type LineTier,
 } from "./buildLayers";
 import { demoArchive } from "../data/seed";
 import { bundledStations } from "../assets/stations";
@@ -118,83 +114,49 @@ describe("lineCurveness / zoomScale", () => {
   });
 });
 
-describe("lineLegendTiers", () => {
-  it("lists only the tiers present, with the real count ranges", () => {
-    const counts = [1, 1, 2, 2, 12];
-    const tiers = lineLegendTiers(counts, lineCountBreaks(counts));
-    expect(tiers.map((item) => item.tier)).toEqual(["low", "mid", "high"]);
-    expect(tiers.map(formatLegendRange)).toEqual(["1 次", "2 次", "12 次"]);
+describe("lineLegendSamples", () => {
+  it("uses real values and preserves the reference counts for a dense network", () => {
+    expect(lineLegendSamples([1, 2, 3, 4, 5, 16, 20]).map((s) => s.count)).toEqual([1, 2, 5, 20]);
   });
-
-  it("shows a single entry when every direction has the same count", () => {
-    const counts = [3, 3];
-    const tiers = lineLegendTiers(counts, lineCountBreaks(counts));
-    expect(tiers).toHaveLength(1);
-    expect(formatLegendRange(tiers[0])).toBe("3 次");
+  it("handles empty, single and repeated frequencies", () => {
+    expect(lineLegendSamples([])).toEqual([]);
+    expect(lineLegendSamples([3, 3]).map((s) => s.label)).toEqual(["3 次"]);
+    expect(lineLegendSamples([2, 1, 2, 12]).map((s) => s.count)).toEqual([1, 2, 12]);
   });
-
-  it("returns nothing for an empty map", () => {
-    expect(lineLegendTiers([], lineCountBreaks([]))).toEqual([]);
+  it("combines saturated samples but preserves an exact upper end", () => {
+    expect(lineLegendSamples([40, 42, 1000]).map((s) => s.label)).toEqual(["40+ 次"]);
+    expect(lineLegendSamples([40])[0].label).toBe("40 次");
   });
-
-  it("writes a range when a tier spans several counts", () => {
-    const counts = [1, 2, 3, 10, 11, 12, 100];
-    const tiers = lineLegendTiers(counts, lineCountBreaks(counts));
-    expect(tiers.map(formatLegendRange)).toEqual(["1–3 次", "10–12 次", "100 次"]);
+  it("provides intermediate examples even when common ticks are missing", () => {
+    const samples = lineLegendSamples([31, 30, 29, 28, 27, 26, 25]);
+    expect(samples.map((s) => s.count)).toEqual([25, 27, 29, 31]);
+    for (const s of samples) expect(s).toMatchObject(mapLineVisual(s.count));
   });
 });
 
-describe("lineCountBreaks / mapLineVisual", () => {
-  it("keeps a single frequency in the low tier", () => {
-    const breaks = lineCountBreaks([1, 1, 1]);
-    expect(lineTier(1, breaks)).toBe("low");
-    expect(mapLineVisual(1, breaks)).toEqual(mapLineVisual(1, lineCountBreaks([4, 4])));
-  });
-
-  it("uses two weights when there are only two frequencies", () => {
-    const breaks = lineCountBreaks([1, 1, 5]);
-    expect(lineTier(1, breaks)).toBe("low");
-    expect(lineTier(5, breaks)).toBe("high");
-    const thin = mapLineVisual(1, breaks);
-    const thick = mapLineVisual(5, breaks);
-    expect(thin.color).toBe(thick.color);
-    expect(thin.width).toBeLessThan(thick.width);
-    expect(thin.opacity).toBeLessThan(thick.opacity);
-  });
-
-  it("splits typical commute vs occasional vs one-off into three tiers", () => {
-    const counts = [1, 1, 1, 2, 2, 12];
-    const breaks = lineCountBreaks(counts);
-    expect(lineTier(1, breaks)).toBe("low");
-    expect(lineTier(2, breaks)).toBe("mid");
-    expect(lineTier(12, breaks)).toBe("high");
-    const low = mapLineVisual(1, breaks);
-    const mid = mapLineVisual(2, breaks);
-    const high = mapLineVisual(12, breaks);
-    expect(low.width).toBeLessThan(mid.width);
-    expect(mid.width).toBeLessThan(high.width);
-    expect(low.opacity).toBeLessThan(mid.opacity);
-    expect(mid.opacity).toBeLessThan(high.opacity);
-  });
-
-  it("keeps clustered frequencies together (1–3 vs 10–12 vs 100)", () => {
-    const breaks = lineCountBreaks([1, 2, 3, 10, 11, 12, 100]);
-    expect([1, 2, 3].map((count) => lineTier(count, breaks))).toEqual(["low", "low", "low"]);
-    expect([10, 11, 12].map((count) => lineTier(count, breaks))).toEqual(["mid", "mid", "mid"]);
-    expect(lineTier(100, breaks)).toBe("high");
-  });
-
-  it("assigns every distinct count to one tier", () => {
-    const counts = [1, 1, 1, 3, 3, 8, 8, 8];
-    const breaks = lineCountBreaks(counts);
-    const byCount = new Map<number, LineTier>();
-    for (const count of counts) {
-      const tier = lineTier(count, breaks);
-      const previous = byCount.get(count);
-      if (previous) expect(tier).toBe(previous);
-      else byCount.set(count, tier);
+describe("mapLineVisual", () => {
+  it("increases width for every count up to the cap", () => {
+    for (let n = 2; n <= 40; n++) {
+      const prev = mapLineVisual(n - 1),
+        next = mapLineVisual(n);
+      expect(next.width).toBeGreaterThan(prev.width);
+      expect(next.opacity).toBeGreaterThanOrEqual(prev.opacity);
+      expect(next.color).toBe(prev.color);
     }
-    expect(new Set(byCount.values()).size).toBe(3);
+  });
+  it("distinguishes 16 trips from 20 even when both dominate the map", () => {
+    expect(mapLineVisual(16).opacity).toBeLessThan(mapLineVisual(20).opacity);
+    expect(mapLineVisual(20).width).toBeCloseTo(4.1, 2);
+  });
+  it("uses equal increments for each doubling", () => {
+    const w = (n: number) => mapLineVisual(n).width;
+    expect(w(2) - w(1)).toBeCloseTo(w(20) - w(10));
+  });
+  it("bounds single trips and heavy commuting traffic", () => {
+    expect(mapLineVisual(1)).toMatchObject({ width: 1.1, opacity: 0.32 });
+    expect(mapLineVisual(10000)).toEqual(mapLineVisual(40));
+    expect(mapLineVisual(10000).width).toBeCloseTo(4.8);
+    expect(mapLineVisual(10000).opacity).toBe(0.96);
   });
 });
 

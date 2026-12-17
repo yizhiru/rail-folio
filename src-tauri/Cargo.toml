@@ -1,6 +1,6 @@
 [package]
 name = "rail-folio"
-version = "1.3.0"
+version = "1.4.0"
 description = "火车记：本机个人铁路行程记录"
 authors = ["you"]
 edition = "2021"
