@@ -57,22 +57,20 @@ export type PointDatum = {
   stations: MapNode["stations"];
   /** 与该点相连的线在线系列里的下标，悬停时用来高亮。 */
   lineIndices: number[];
-  members?: string[];
   symbol?: string;
   symbolSize?: number;
   itemStyle?: { color?: string; opacity: number; borderWidth?: number; borderColor?: string };
   label?: {
     show: boolean;
-    position: LabelPosition | "inside";
+    position: LabelPosition;
     color: string;
     fontSize?: number;
-    formatter?: string | (() => string);
+    formatter?: () => string;
     fontWeight?: number;
     padding?: number[];
     backgroundColor?: string;
     borderRadius?: number;
     distance?: number;
-    textBorderWidth?: number;
   };
 };
 
@@ -233,48 +231,17 @@ function lineData(data: Prepared, options: MapSeriesOptions) {
   return lines.concat(highlight);
 }
 
-// 同一像素范围内的地点仅合并标记，线路始终使用原始坐标。
+// 所有地点都保留在原坐标，缩放只改变标记大小和可容纳的地名。
 function placePoints(data: Prepared, options: MapSeriesOptions, pointSize: (v: number[]) => number) {
   const { selection, labelViewport: view, share } = options;
   const points: PointDatum[] = [];
   const positions = [];
-  const buckets = new Map<string, { x: number; y: number; point: PointDatum }[]>();
-  const clusterRadius = data.points.length < 14 ? 10 : 17;
   for (const original of data.points) {
     const p = { ...original };
     const primary = p.id === selection?.fromId,
       secondary = p.id === selection?.toId;
     const active = primary || secondary;
     const [x, y] = view?.project([p.value[0], p.value[1]]) ?? [0, 0];
-    if (
-      view &&
-      !active &&
-      !share &&
-      view.zoom < ZOOM_RANGE.max &&
-      data.points.length > 3 &&
-      x >= 0 &&
-      x <= view.width &&
-      y >= 0 &&
-      y <= view.height
-    ) {
-      const a = Math.floor(x / clusterRadius),
-        b = Math.floor(y / clusterRadius);
-      let leader: PointDatum | undefined;
-      for (let i = a - 1; i <= a + 1 && !leader; i++)
-        for (let j = b - 1; j <= b + 1 && !leader; j++) {
-          leader = buckets
-            .get(i + ":" + j)
-            ?.find((pt) => Math.hypot(pt.x - x, pt.y - y) < clusterRadius)?.point;
-        }
-      if (leader) {
-        (leader.members ??= [leader.id]).push(p.id);
-        continue;
-      }
-      const key = a + ":" + b;
-      const bucket = buckets.get(key) ?? [];
-      bucket.push({ x, y, point: p });
-      buckets.set(key, bucket);
-    }
     if (active) {
       p.symbol = "circle";
       p.symbolSize = 13;
@@ -299,13 +266,6 @@ function placePoints(data: Prepared, options: MapSeriesOptions, pointSize: (v: n
       radius: (p.symbolSize ?? pointSize(p.value)) / 2,
     });
   }
-  for (const [i, p] of points.entries())
-    if (p.members) {
-      positions[i].radius = 11;
-      p.symbol = "circle";
-      p.symbolSize = 22;
-      p.itemStyle = { color: "#213f50", borderColor: "#8bdcd1", borderWidth: 1.2, opacity: 1 };
-    }
   const obstacles = [...(view?.obstacles ?? [])];
   // 沿选中的二次贝塞尔弧线采样，地名尽量避开它。
   const selected =
@@ -328,35 +288,26 @@ function placePoints(data: Prepared, options: MapSeriesOptions, pointSize: (v: n
   for (const p of points) {
     const active = p.id === selection?.fromId || p.id === selection?.toId;
     const prefix = selection?.toId ? (p.id === selection.fromId ? "起  " : "终  ") : "";
-    p.label = p.members
+    p.label = active
       ? {
           show: true,
-          position: "inside",
-          color: "#d5fff6",
-          fontSize: 11,
-          formatter: String(p.members.length),
-          textBorderWidth: 0,
+          position: labels.get(p.id) ?? (p.id === selection?.fromId ? "right" : "left"),
+          formatter: () => prefix + p.name,
+          color: "#ffe4c8",
+          fontSize: 14,
+          fontWeight: 600,
+          padding: [6, 9],
+          backgroundColor: "#101a25",
+          borderRadius: 5,
+          distance: 9,
         }
-      : active
-        ? {
-            show: true,
-            position: labels.get(p.id) ?? (p.id === selection?.fromId ? "right" : "left"),
-            formatter: () => prefix + p.name,
-            color: "#ffe4c8",
-            fontSize: 14,
-            fontWeight: 600,
-            padding: [6, 9],
-            backgroundColor: "#101a25",
-            borderRadius: 5,
-            distance: 9,
-          }
-        : {
-            show: labels.has(p.id),
-            position: labels.get(p.id) ?? "right",
-            color: selection ? "#93a6b6" : "#c3cfce",
-          };
+      : {
+          show: labels.has(p.id),
+          position: labels.get(p.id) ?? "right",
+          color: selection ? "#93a6b6" : "#c3cfce",
+        };
   }
-  // 最后绘制选中端点，防止被相邻的聚合标记盖住。
+  // 最后绘制选中端点，避免被相邻地点遮住。
   if (!selection) return points;
   const onTop = (p: PointDatum) => p.id === selection.fromId || p.id === selection.toId;
   return [...points.filter((p) => !onTop(p)), ...points.filter(onTop)];
@@ -369,9 +320,8 @@ export function mapMarks(graph: MapGraph, options: MapSeriesOptions): SeriesOpti
   const pointSize = (v: number[]) =>
     share
       ? Math.min(26, (data.points.length <= 10 ? 16 : 10) + Math.sqrt(v[2]) * 1.7)
-      : Math.min(10, 5.5 + Math.sqrt(v[2]) * 0.7) * scale * (1 - 0.25 * data.density);
+      : Math.max(4, Math.min(7, 4 + Math.sqrt(v[2]) * 0.6) * scale * (1 - 0.18 * data.density));
   const points = placePoints(data, options, pointSize);
-  const singles = new Set(points.filter((p) => !p.members).map((p) => p.id));
   return [
     {
       id: "places",
@@ -404,15 +354,7 @@ export function mapMarks(graph: MapGraph, options: MapSeriesOptions): SeriesOpti
       tooltip: share
         ? { show: false }
         : {
-            formatter: (params) => {
-              const point = (params as unknown as { data: PointDatum }).data;
-              return point.members
-                ? tooltipRows([
-                    point.members.length + " 个地点 · 点击展开",
-                    ...point.members.slice(0, 5).map((id) => escapeHtml(graph.nodes.get(id)!.name)),
-                  ])
-                : pointTooltip(point);
-            },
+            formatter: (params) => pointTooltip((params as unknown as { data: PointDatum }).data),
           },
     },
     {
@@ -421,9 +363,7 @@ export function mapMarks(graph: MapGraph, options: MapSeriesOptions): SeriesOpti
       coordinateSystem: "geo",
       zlevel: 2,
       z: 1,
-      data: selection
-        ? []
-        : data.hubs.filter((p) => singles.has(p.id)).map((p) => ({ name: p.name, value: p.value })),
+      data: selection ? [] : data.hubs.map((p) => ({ name: p.name, value: p.value })),
       silent: true,
       symbol,
       symbolSize: (v: number[]) => pointSize(v) * 2.6,

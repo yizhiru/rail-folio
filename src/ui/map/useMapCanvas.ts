@@ -19,7 +19,6 @@ type Config = {
   granularity: MapGranularity;
   selection: Selection | null;
   select: (s: Selection | null) => void;
-  cluster: (ids: string[]) => void;
   nearby: (lines: TripLine[]) => void;
 };
 type ViewMode = "auto" | "national" | "fit" | "manual";
@@ -96,7 +95,7 @@ function mount(chart: EChartsType, element: HTMLElement, setStrokeScale: (value:
   chart.on("georoam", () => {
     mode = "manual";
     zoom = readZoom();
-    // 地图引擎先平移现有图形，停下后再调整标签与聚合标记。
+    // 地图引擎先平移现有图形，停下后再重新排布地名。
     window.clearTimeout(timer);
     timer = window.setTimeout(() => update(), 95);
   });
@@ -106,7 +105,7 @@ function mount(chart: EChartsType, element: HTMLElement, setStrokeScale: (value:
   }
   chart.on("mouseover", { seriesIndex: 1 }, (p) => {
     const point = p.data as PointDatum;
-    if (config.selection || point.members || !point.lineIndices.length) return;
+    if (config.selection || !point.lineIndices.length) return;
     chart.dispatchAction({ type: "highlight", seriesIndex: 0, dataIndex: point.lineIndices });
   });
   chart.on("mouseout", { seriesIndex: 1 }, () => {
@@ -114,8 +113,7 @@ function mount(chart: EChartsType, element: HTMLElement, setStrokeScale: (value:
   });
   chart.on("click", { seriesIndex: 1 }, (p) => {
     const point = p.data as PointDatum;
-    if (point.members) config.cluster(point.members);
-    else toggle({ fromId: point.id });
+    toggle({ fromId: point.id });
   });
   function pickLine(x: number, y: number, hit?: TripLine) {
     const choices = nearbyRoutes(config.graph, projection(chart, zoom), x, y);

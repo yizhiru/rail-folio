@@ -1457,11 +1457,6 @@ dialog .stack .toolbar label {
 .detail-trip {
   line-height: 1.5;
 }
-.cluster-list {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
-  gap: 12px;
-}
 @container (max-width:620px) {
   .footprint-note {
     top: 57px;

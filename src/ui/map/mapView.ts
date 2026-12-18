@@ -69,7 +69,7 @@ export function frameGraph(
   if (mode === "selection") {
     const inside = left >= padX && right <= width - padX && top >= padY && bottom <= height - padY;
     if (single) {
-      // 在聚合地点中选中某一站时，适当拉开间距，避免数字标记遮住该站。
+      // 选中密集区域内的地点时，放大视野以拉开相邻标记。
       let nearest = Infinity;
       for (const node of graph.nodes.values()) {
         if (node.id === selection?.fromId || node.lng == null || node.lat == null) continue;

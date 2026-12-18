@@ -278,7 +278,7 @@ describe("map labels", () => {
     }
   });
 
-  it("groups close markers without losing members and lays out poster labels at export resolution", () => {
+  it("keeps close markers independent and shows more names as space becomes available", () => {
     const stations = Array.from({ length: 20 }, (_, i) => ({
       id: `s${i}`,
       name: `站${i}`,
@@ -296,15 +296,22 @@ describe("map labels", () => {
     const pointsAt = (share = false, view = viewport) =>
       (
         buildMapSeries(trips, stations, { granularity: "city", labelViewport: view, share })[1] as {
-          data: Array<{ id: string; members?: string[]; name: string; label: { show: boolean } }>;
+          data: Array<{ id: string; name: string; label: { show: boolean } }>;
         }
       ).data;
     const markers = pointsAt();
-    expect(markers.length).toBeLessThan(20);
-    expect(new Set(markers.flatMap((p) => p.members ?? [p.id]))).toEqual(
-      new Set(stations.map((s) => "city:" + s.city)),
+    expect(markers).toHaveLength(20);
+    expect(new Set(markers.map((p) => p.id))).toEqual(new Set(stations.map((s) => "city:" + s.city)));
+    expect(markers.find((p) => p.name === "城0")?.label.show).toBe(true);
+    const enlarged = pointsAt(false, {
+      ...viewport,
+      zoom: 3.45,
+      project: ([lng]) => [100 + (lng - 90) * 30, 200],
+    });
+    expect(enlarged.map((p) => p.id)).toEqual(markers.map((p) => p.id));
+    expect(enlarged.filter((p) => p.label.show).length).toBeGreaterThan(
+      markers.filter((p) => p.label.show).length,
     );
-    expect(pointsAt(false, { ...viewport, zoom: 32 })).toHaveLength(20);
     expect(pointsAt(true)).toHaveLength(20);
     const poster = {
       width: 2160,

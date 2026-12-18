@@ -1,6 +1,8 @@
 import { expect, test, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
-const stations: { id: string; name: string }[] = JSON.parse(readFileSync("src/assets/stations.json", "utf8"));
+const stations: { id: string; name: string; city: string }[] = JSON.parse(
+  readFileSync("src/assets/stations.json", "utf8"),
+);
 const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
 const click = (page: Page, name: string) => button(page, name).click();
 const names =
@@ -139,7 +141,7 @@ test("筛选无结果可恢复，年度回顾与总览互不污染", async ({ pa
   await expect(button(page, "筛选足迹")).toHaveAttribute("aria-pressed", "false");
 });
 
-async function mapTarget(page: Page, kind: "point" | "arc" | "cluster") {
+async function mapTarget(page: Page, kind: "point" | "arc") {
   return page.locator(".footprint-canvas").evaluate(async (el, kind) => {
     const { echarts } = await import("/src/ui/charts/echarts.ts");
     const chart = echarts.getInstanceByDom(el);
@@ -155,14 +157,12 @@ async function mapTarget(page: Page, kind: "point" | "arc" | "cluster") {
         k = 2 * t * (1 - t) * l.lineStyle.curveness;
       return { x: x + (u - x) * t + (v - y) * k, y: y + (v - y) * t - (u - x) * k };
     }
-    const point = series[1].data.find((d: { name: string; members?: string[] }) =>
-      kind === "point" ? d.name === "上海" : d.members,
-    );
+    const point = series[1].data.find((d: { name: string }) => d.name === "上海");
     const [x, y] = pixel(point.value);
     return { x, y };
   }, kind);
 }
-test("画布可点选线路和城市、展开聚合标记并清除选择", async ({ page }) => {
+test("画布可点选线路和城市并清除选择", async ({ page }) => {
   await load(page);
   const canvas = page.locator(".footprint-canvas");
   const info = page.getByLabel("足迹详情");
@@ -178,12 +178,35 @@ test("画布可点选线路和城市、展开聚合标记并清除选择", async
   await expect(info).toContainText("上海虹桥");
   await info.getByRole("button", { name: "去 20", exact: true }).click();
   await expect(info).toContainText("上海 → 杭州");
+});
+test("全国视野保留每个地点，放大补充地名，点击直接查看详情", async ({ page }) => {
+  await load(page);
+  const canvas = page.locator(".footprint-canvas");
+  const markers = () =>
+    canvas.evaluate(async (el) => {
+      const { echarts } = await import("/src/ui/charts/echarts.ts");
+      const data = echarts.getInstanceByDom(el).getOption().series[1].data;
+      return data.map((d: { id: string; label: { show: boolean; position: string } }) => ({
+        id: d.id,
+        visible: d.label.show,
+        position: d.label.position,
+      }));
+    });
+  const focused = await markers();
   await click(page, "复位");
-  await canvas.click({ position: await mapTarget(page, "cluster") });
-  const dialog = page.getByRole("dialog", { name: "选择地点" });
-  await expect(dialog).toBeVisible();
-  await dialog.locator(".cluster-list button").first().click();
-  await expect(info).toBeVisible();
+  const national = await markers();
+  await page.locator(".explorer").screenshot({ path: "test-results/dense-cities-national.png" });
+  expect(national.map((p) => p.id)).toEqual(focused.map((p) => p.id));
+  expect(national.every((p) => p.position !== "inside")).toBe(true);
+  expect(national).toHaveLength(new Set(points.map((p) => p.city)).size);
+  expect(focused.filter((p) => p.visible).length).toBeGreaterThan(national.filter((p) => p.visible).length);
+  await canvas.click({ position: await mapTarget(page, "point") });
+  await expect(page.getByLabel("足迹详情")).toContainText("上海虹桥");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await click(page, "复位");
+  await click(page, "车站");
+  await click(page, "复位");
+  expect(await markers()).toHaveLength(points.length);
 });
 test("滚轮与拖动后保留视野和数据，复位与聚焦可以往返", async ({ page }) => {
   await load(page);

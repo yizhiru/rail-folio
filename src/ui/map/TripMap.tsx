@@ -7,7 +7,6 @@ import type { Selection } from "./mapView";
 import { useMapCanvas } from "./useMapCanvas";
 import { FilterButton, type FilterState } from "./MapFilters";
 import { MapDetail } from "./MapDetail";
-import { Dialog } from "../Dialog";
 
 type Props = {
   selection: Selection | null;
@@ -36,7 +35,6 @@ export function TripMap({
   filter,
 }: Props) {
   const [full, setFull] = useState(false);
-  const [members, cluster] = useState<string[]>([]);
   const [neighbors, setNeighbors] = useState<{ graph: ReturnType<typeof buildMapGraph>; lines: TripLine[] }>();
   const panel = useRef<HTMLDivElement>(null);
   const toggle = useRef<HTMLButtonElement>(null);
@@ -60,7 +58,6 @@ export function TripMap({
     granularity,
     selection,
     select: choose,
-    cluster,
     nearby: (lines) => setNeighbors({ graph, lines }),
   });
   useLayoutEffect(() => {
@@ -226,24 +223,6 @@ export function TripMap({
           select={(next) => (next ? select(next) : choose(null))}
           nearby={neighbors?.graph === graph ? neighbors.lines : []}
         />
-      )}
-      {members.length > 0 && (
-        <Dialog title="选择地点" close={() => cluster([])}>
-          <div className="cluster-list">
-            {members.map((id) => (
-              <button
-                key={id}
-                className="link"
-                onClick={() => {
-                  cluster([]);
-                  choose({ fromId: id });
-                }}
-              >
-                {graph.nodes.get(id)?.name}
-              </button>
-            ))}
-          </div>
-        </Dialog>
       )}
     </div>
   );
